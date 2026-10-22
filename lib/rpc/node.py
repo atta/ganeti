@@ -851,6 +851,23 @@ class RpcRunner(_RpcClientBase,
     _generated_rpc.RpcClientDnsOnly.__init__(self)
     _generated_rpc.RpcClientDefault.__init__(self)
 
+  def _AdditionalDicts(self, additional):
+    """Encapsulate the netinfo of the additional addresses of a NIC.
+
+    @type additional: list of dicts
+    @param additional: the additional addresses, see L{objects.NIC}
+    @rtype: list of dicts
+
+    """
+    result = []
+    for entry in additional or []:
+      entry = dict(entry)
+      nobj = self._cfg.GetNetwork(entry["network"])
+      if nobj:
+        entry["netinfo"] = objects.Network.ToDict(nobj)
+      result.append(entry)
+    return result
+
   def _NicDict(self, _, nic):
     """Convert the given nic to a dict and encapsulate netinfo
 
@@ -861,6 +878,7 @@ class RpcRunner(_RpcClientBase,
       if net_uuid:
         nobj = self._cfg.GetNetwork(net_uuid)
         n.netinfo = objects.Network.ToDict(nobj)
+    n.additional = self._AdditionalDicts(n.additional)
     return n.ToDict()
 
   def _DeviceDict(self, _, devinstance):
@@ -914,6 +932,7 @@ class RpcRunner(_RpcClientBase,
         if net_uuid:
           nobj = self._cfg.GetNetwork(net_uuid)
           nic["netinfo"] = objects.Network.ToDict(nobj)
+      nic["additional"] = self._AdditionalDicts(nic.get("additional"))
     return idict
 
   def _InstDictHvpBepDp(self, node, instance_params):

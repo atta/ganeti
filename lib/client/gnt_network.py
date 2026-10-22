@@ -42,11 +42,10 @@ from ganeti import network
 from ganeti import objects
 from ganeti import opcodes
 from ganeti import utils
-from ganeti import objects
 
 
 #: default list of fields for L{ListNetworks}
-_LIST_DEF_FIELDS = ["name", "network", "gateway",
+_LIST_DEF_FIELDS = ["name", "type", "network", "gateway",
                     "mac_prefix", "group_list", "tags"]
 
 
@@ -88,6 +87,7 @@ def AddNetwork(opts, args):
                             gateway6=opts.gateway6,
                             network6=opts.network6,
                             mac_prefix=opts.mac_prefix,
+                            network_type=opts.network_type,
                             add_reserved_ips=reserved_ips,
                             conflicts_check=opts.conflicts_check,
                             tags=tags)
@@ -124,18 +124,21 @@ def ConnectNetwork(opts, args):
   cl = GetClient()
 
   network = args[0]
-  nicparams = objects.FillDict(constants.NICC_DEFAULTS, opts.nicparams)
+  # Defaults are filled in by the master, as networks of type layer3 are
+  # connected without NIC parameters
+  nicparams = opts.nicparams
 
   groups = _GetDefaultGroups(cl, args[1:])
 
   # TODO: Change logic to support "--submit"
   for group in groups:
-    op = opcodes.OpNetworkConnect(group_name=group,
-                                  network_name=network,
-                                  network_mode=nicparams[constants.NIC_MODE],
-                                  network_link=nicparams[constants.NIC_LINK],
-                                  network_vlan=nicparams[constants.NIC_VLAN],
-                                  conflicts_check=opts.conflicts_check)
+    op = opcodes.OpNetworkConnect(
+      group_name=group,
+      network_name=network,
+      network_mode=nicparams.get(constants.NIC_MODE),
+      network_link=nicparams.get(constants.NIC_LINK),
+      network_vlan=nicparams.get(constants.NIC_VLAN, ""),
+      conflicts_check=opts.conflicts_check)
     SubmitOpCode(op, opts=opts, cl=cl)
 
 
@@ -205,27 +208,39 @@ def ListNetworkFields(opts, args):
                            not opts.no_headers, cl=cl)
 
 
-def _GetNetworkAddresses(cl, net_uuid, instances):
+def _GetNetworkAddresses(cl, net_uuid, net_name, instances):
   """Returns the addresses of a network used by instances.
 
   @type cl: L{luxi.Client}
   @type net_uuid: string
   @param net_uuid: the UUID of the network
+  @type net_name: string
+  @param net_name: the name of the network
   @type instances: list
   @param instances: the names of the instances using the network
   @rtype: list of tuples
-  @return: (instance name, list of (NIC index, address)) tuples; the address
-      is C{None} for NICs without one
+  @return: (instance name, list of (NIC index, address, additional)) tuples;
+      the address is C{None} for NICs without one, C{additional} tells whether
+      it is an additional address of the NIC
 
   """
   if not instances:
     return []
 
-  result = cl.QueryInstances(instances, ["name", "nic.ips", "nic.networks"],
-                             use_locking=False)
-  return [(name, [(idx, ip) for (idx, (ip, net)) in enumerate(zip(ips, nets))
-                  if net == net_uuid])
-          for (name, ips, nets) in result]
+  result = []
+  for (name, ips, nets, additionals) in \
+      cl.QueryInstances(instances, ["name", "nic.ips", "nic.networks",
+                                    "nic.additionals"],
+                        use_locking=False):
+    addresses = []
+    for (idx, (ip, net, additional)) in enumerate(zip(ips, nets, additionals)):
+      if net == net_uuid:
+        addresses.append((idx, ip, False))
+      addresses.extend((idx, address, True)
+                       for (add_net, address) in additional
+                       if add_net == net_name)
+    result.append((name, addresses))
+  return result
 
 
 def _ParseReservations(value, kind):
@@ -286,7 +301,7 @@ def ShowNetworkConfig(opts, args):
 
   """
   cl = GetClient()
-  result = cl.QueryNetworks(fields=["name", "network", "gateway",
+  result = cl.QueryNetworks(fields=["name", "type", "network", "gateway",
                                     "network6", "gateway6",
                                     "mac_prefix",
                                     "free_count", "reserved_count",
@@ -295,16 +310,17 @@ def ShowNetworkConfig(opts, args):
                                     "serial_no", "uuid"],
                             names=args, use_locking=False)
 
-  for (name, subnet, gateway, subnet6, gateway6,
+  for (name, net_type, subnet, gateway, subnet6, gateway6,
        mac_prefix, free_count, reserved_count,
        mapping, mapping6, group_list, instances, ext_res, serial,
        uuid) in result:
     size = free_count + reserved_count
-    addresses = _GetNetworkAddresses(cl, uuid, instances)
+    addresses = _GetNetworkAddresses(cl, uuid, name, instances)
 
     ToStdout("Network name: %s", name)
     ToStdout("UUID: %s", uuid)
     ToStdout("Serial number: %d", serial)
+    ToStdout("  Type: %s", net_type)
     ToStdout("  Subnet: %s", subnet)
     ToStdout("  Gateway: %s", gateway)
     ToStdout("  IPv6 Subnet: %s", subnet6)
@@ -321,7 +337,7 @@ def ShowNetworkConfig(opts, args):
       objects.Network(name=name, network=subnet, gateway=gateway,
                       network6=subnet6, gateway6=gateway6,
                       reserved_ranges=ranges),
-      used=[ip for (_, nics) in addresses for (_, ip) in nics if ip])
+      used=[ip for (_, nics) in addresses for (_, ip, _) in nics if ip])
     _ShowUsageMap("Usage map", subnet, mapping, pool, pool.network,
                   opts.force)
     _ShowUsageMap("IPv6 usage map", subnet6, mapping6, pool, pool.network6,
@@ -344,7 +360,9 @@ def ShowNetworkConfig(opts, args):
       ToStdout("  used by %d instances:", len(addresses))
       for (inst_name, nics) in addresses:
         ToStdout("    %s: %s", inst_name,
-                 ", ".join("%d:%s" % (idx, ip) for (idx, ip) in nics))
+                 ", ".join("%d:%s%s" % (idx, ip,
+                                        " (additional)" if additional else "")
+                           for (idx, ip, additional) in nics))
     else:
       ToStdout("  not used by any instances")
 
@@ -368,6 +386,7 @@ def SetNetworkParams(opts, args):
     "mac_prefix": opts.mac_prefix,
     "gateway6": opts.gateway6,
     "network6": opts.network6,
+    "network_type": opts.network_type,
   }
 
   if list(all_changes.values()).count(None) == len(all_changes):
@@ -414,7 +433,7 @@ commands = {
   "add": (
     AddNetwork, ARGS_ONE_NETWORK,
     [DRY_RUN_OPT, NETWORK_OPT, GATEWAY_OPT, ADD_RESERVED_IPS_OPT,
-     MAC_PREFIX_OPT, NETWORK6_OPT, GATEWAY6_OPT,
+     MAC_PREFIX_OPT, NETWORK6_OPT, GATEWAY6_OPT, NETWORK_TYPE_OPT,
      NOCONFLICTSCHECK_OPT, TAG_ADD_OPT, PRIORITY_OPT] + SUBMIT_OPTS,
     "<network-name>", "Add a new IP network to the cluster"),
   "list": (
@@ -435,7 +454,7 @@ commands = {
     [DRY_RUN_OPT] + SUBMIT_OPTS +
     [ADD_RESERVED_IPS_OPT,
      REMOVE_RESERVED_IPS_OPT, GATEWAY_OPT, MAC_PREFIX_OPT, NETWORK6_OPT,
-     GATEWAY6_OPT, PRIORITY_OPT],
+     GATEWAY6_OPT, NETWORK_TYPE_OPT, PRIORITY_OPT],
     "<network>", "Alters the parameters of a network"),
   "connect": (
     ConnectNetwork,

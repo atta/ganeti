@@ -622,6 +622,8 @@ TIDiskParams = \
 THypervisor = TElemOf(constants.HYPER_TYPES)
 TMigrationMode = TElemOf(constants.HT_MIGRATION_MODES)
 TNICMode = TElemOf(constants.NIC_VALID_MODES)
+
+TNetworkType = TElemOf(constants.NETWORK_TYPES)
 TInstCreateMode = TElemOf(constants.INSTANCE_CREATE_MODES)
 TRebootType = TElemOf(constants.REBOOT_TYPES)
 TFileDriver = TElemOf(constants.FILE_DRIVER)

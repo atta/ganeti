@@ -48,12 +48,20 @@ $(buildParam "Nic" "nicp"
   , simpleField "vlan" [t| String |]
   ])
 
+-- | An additional address of a NIC, taken from a layer 3 network.
+$(buildObject "NicAdditional" "nicAdditional"
+  [ simpleField "ip" [t| String |]
+  , simpleField "network" [t| String |]
+  ])
+
 $(buildObject "PartialNic" "nic" $
   [ simpleField "mac" [t| String |]
   , optionalField $ simpleField "ip" [t| String |]
   , simpleField "nicparams" [t| PartialNicParams |]
   , optionalField $ simpleField "network" [t| String |]
   , optionalField $ simpleField "name" [t| String |]
+  , defaultField [| [] |] $
+    simpleField "additional" [t| [NicAdditional] |]
   ] ++ uuidFields)
 
 instance UuidObject PartialNic where

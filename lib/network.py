@@ -62,8 +62,27 @@ def GetSystemReservations(net):
   return []
 
 
+def GetNicAddresses(nic):
+  """Returns the addresses of a NIC with their networks.
+
+  @type nic: L{objects.NIC}
+  @rtype: list of tuples
+  @return: (network UUID, address) tuples for the primary address, if any,
+      and the additional addresses
+
+  """
+  result = []
+  if nic.ip:
+    result.append((nic.network, nic.ip))
+  result.extend((entry["network"], entry["ip"])
+                for entry in nic.GetAdditional())
+  return result
+
+
 def GetUsedAddresses(net_uuid, instances):
   """Returns the addresses of a network used by NICs.
+
+  Both the primary and the additional addresses of NICs are considered.
 
   @type net_uuid: string
   @param net_uuid: the UUID of the network
@@ -72,10 +91,11 @@ def GetUsedAddresses(net_uuid, instances):
   @rtype: list of strings
 
   """
-  return [nic.ip
+  return [address
           for instance in instances
           for nic in instance.nics
-          if nic.network == net_uuid and nic.ip]
+          for (network, address) in GetNicAddresses(nic)
+          if network == net_uuid]
 
 
 def _ParseAddress(address):

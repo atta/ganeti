@@ -318,6 +318,16 @@ class CfgUpgrade(object):
       self.config_data["networks"] = {}
     for net in self.config_data["networks"].values():
       self._UpgradeNetworkReservations(net)
+      net.setdefault("type", constants.NETWORK_TYPE_LAYER2_LAYER3)
+
+  @OrFail("Adding additional addresses to NICs")
+  def UpgradeNics(self):
+    """Adds an empty list of additional addresses to every NIC.
+
+    """
+    for inst in self.config_data.get("instances", {}).values():
+      for nic in inst.get("nics", []):
+        nic.setdefault("additional", [])
 
   @staticmethod
   def _UpgradeNetworkReservations(net):
@@ -835,6 +845,7 @@ class CfgUpgrade(object):
              self.UpgradeCluster,
              self.UpgradeGroups,
              self.UpgradeInstances,
+             self.UpgradeNics,
              self.UpgradeTopLevelDisks,
              self.UpgradeNodeIndices,
              self.UpgradeInstanceIndices,
@@ -1076,13 +1087,28 @@ class CfgUpgrade(object):
 
     Older versions require an IPv4 subnet of size /16 to /30, and can't
     represent shared or IPv6 reservations, nor IPv6 addresses of NICs in
-    networks.
+    networks. They don't know network types and additional addresses of
+    NICs either.
 
     """
     networks = self.config_data.get("networks", {})
     nics = [nic
             for inst in self.config_data.get("instances", {}).values()
             for nic in inst.get("nics", [])]
+
+    for net in networks.values():
+      if net.get("type", constants.NETWORK_TYPE_LAYER2_LAYER3) != \
+          constants.NETWORK_TYPE_LAYER2_LAYER3:
+        raise Error("Network '%s' is of type '%s', which is not supported" %
+                    (net["name"], net["type"]))
+    for nic in nics:
+      if nic.get("additional"):
+        raise Error("NIC %s has additional addresses, which are not"
+                    " supported" % nic.get("uuid"))
+    for net in networks.values():
+      net.pop("type", None)
+    for nic in nics:
+      nic.pop("additional", None)
 
     for (uuid, net) in networks.items():
       if "reserved_ranges" not in net:

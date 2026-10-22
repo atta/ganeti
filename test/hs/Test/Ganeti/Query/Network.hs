@@ -88,11 +88,26 @@ prop_instIsConnected_notFound cfg network_uuid =
       forAll (genInstWithNets net_keys) $ \inst ->
         not (instIsConnected network_uuid inst)
 
+-- | Checks that instances using a network only through additional
+-- addresses of their NICs are connected to it.
+prop_instIsConnected_additional :: Instance -> PartialNic -> String
+                                -> Property
+prop_instIsConnected_additional inst nic network_uuid =
+  case inst of
+    RealInstance rinst ->
+      let nic' = nic { nicNetwork = Nothing
+                     , nicAdditional = [NicAdditional "fe80::2" network_uuid]
+                     }
+      in property . instIsConnected network_uuid
+           $ RealInstance rinst { realInstNics = [nic'] }
+    ForthcomingInstance _ -> property True
+
 testSuite "Query_Network"
   [ 'prop_getGroupConnection
   , 'prop_getGroupConnection_notFound
   , 'prop_instIsConnected
   , 'prop_instIsConnected_notFound
+  , 'prop_instIsConnected_additional
   ]
 
 

@@ -2716,12 +2716,18 @@ inicName = "name"
 inicNetwork :: String
 inicNetwork = "network"
 
+-- | Additional addresses of a NIC, as a @+@-separated list of
+-- @network:address@ pairs.
+inicAdditional :: String
+inicAdditional = "additional"
+
 inicVlan :: String
 inicVlan = "vlan"
 
 inicParamsTypes :: Map String VType
 inicParamsTypes =
-  Map.fromList [(inicBridge, VTypeMaybeString),
+  Map.fromList [(inicAdditional, VTypeMaybeString),
+                (inicBridge, VTypeMaybeString),
                 (inicIp, VTypeMaybeString),
                 (inicLink, VTypeString),
                 (inicMac, VTypeString),
@@ -5628,6 +5634,15 @@ reservationShared = Types.reservationKindToRaw ReservationShared
 reservationKinds :: FrozenSet String
 reservationKinds =
   ConstantUtils.mkSet $ map Types.reservationKindToRaw [minBound..]
+
+networkTypeLayer2Layer3 :: String
+networkTypeLayer2Layer3 = Types.networkTypeToRaw NetworkL2L3
+
+networkTypeLayer3 :: String
+networkTypeLayer3 = Types.networkTypeToRaw NetworkL3
+
+networkTypes :: FrozenSet String
+networkTypes = ConstantUtils.mkSet $ map Types.networkTypeToRaw [minBound..]
 
 -- | The usage map (query fields 'map' and 'map6') is only provided for
 -- prefixes of at most this number of addresses.

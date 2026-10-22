@@ -38,7 +38,7 @@ from ganeti import utils
 from ganeti.cmdlib.base import NoHooksLU
 from ganeti.cmdlib.common import ShareAll, GetWantedInstances, \
   CheckInstancesNodeGroups, AnnotateDiskParams
-from ganeti.cmdlib.instance_utils import NICListToTuple
+from ganeti.cmdlib.instance_utils import NICListToTuple, NICListToAdditional
 from ganeti.hypervisor import hv_base
 
 
@@ -294,6 +294,8 @@ class LUInstanceQueryData(NoHooksLU):
         "os": instance.os,
         # this happens to be the same format used for hooks
         "nics": NICListToTuple(self, instance.nics),
+        # for each NIC, (address, network) tuples of additional addresses
+        "nics_additional": NICListToAdditional(self, instance.nics),
         "disk_template": utils.GetDiskTemplate(disk_objects),
         "disks": output_disks,
         "hypervisor": instance.hypervisor,

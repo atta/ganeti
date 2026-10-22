@@ -68,6 +68,9 @@ networkFields =
      FieldSimple (rsMaybeUnavail . networkNetwork6), QffNormal)
   , (FieldDefinition "gateway6" "IPv6Gateway" QFTOther "IPv6 gateway",
      FieldSimple (rsMaybeUnavail . networkGateway6), QffNormal)
+  , (FieldDefinition "type" "Type" QFTText
+     "Network type, stating which layers the network describes",
+     FieldSimple (rsNormal . networkType), QffNormal)
   , (FieldDefinition "mac_prefix" "MacPrefix" QFTOther "MAC address prefix",
      FieldSimple (rsMaybeUnavail . networkMacPrefix), QffNormal)
   , (FieldDefinition "free_count" "FreeCount" QFTNumber "Number of available\
@@ -159,10 +162,13 @@ getInstances cfg network_uuid =
   mapMaybe instName (filter (instIsConnected network_uuid)
     ((Map.elems . fromContainer . configInstances) cfg))
 
--- | Helper function that checks if an instance is linked to the given network.
+-- | Helper function that checks if an instance is linked to the given
+-- network, directly or through additional addresses of its NICs.
 instIsConnected :: String -> Instance -> Bool
 instIsConnected network_uuid inst =
-  network_uuid `elem` mapMaybe nicNetwork (instNics inst)
+  network_uuid `elem` concatMap nicNetworks (instNics inst)
+  where nicNetworks nic = maybe id (:) (nicNetwork nic)
+                            . map nicAdditionalNetwork $ nicAdditional nic
 
 -- | Helper function to look up a network's UUID by its name
 getNetworkUuid :: ConfigData -> String -> Maybe String

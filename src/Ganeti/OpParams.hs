@@ -284,6 +284,7 @@ module Ganeti.OpParams
   , pNetworkGateway6Set
   , pNetworkMacPrefix
   , pNetworkMacPrefixSet
+  , pNetworkType
   , pNetworkAddRsvdIps
   , pNetworkRemoveRsvdIps
   , pNetworkMode
@@ -1862,6 +1863,11 @@ pNetworkMacPrefixSet :: Field
 pNetworkMacPrefixSet =
   valueNoneField $ pNetworkMacPrefix
 
+pNetworkType :: Field
+pNetworkType =
+  withDoc "Network type, stating which layers the network describes" .
+  optionalField $ simpleField "network_type" [t| NetworkType |]
+
 pNetworkAddRsvdIps :: Field
 pNetworkAddRsvdIps =
   withDoc "Which IP addresses to reserve" .
@@ -1878,13 +1884,13 @@ pNetworkRemoveRsvdIps =
 
 pNetworkMode :: Field
 pNetworkMode =
-  withDoc "Network mode when connecting to a group" $
-  simpleField "network_mode" [t| NICMode |]
+  withDoc "Network mode when connecting to a group" .
+  optionalField $ simpleField "network_mode" [t| NICMode |]
 
 pNetworkLink :: Field
 pNetworkLink =
-  withDoc "Network link when connecting to a group" $
-  simpleField "network_link" [t| NonEmptyString |]
+  withDoc "Network link when connecting to a group" .
+  optionalField $ simpleField "network_link" [t| NonEmptyString |]
 
 pAdminStateSource :: Field
 pAdminStateSource =

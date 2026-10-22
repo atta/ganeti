@@ -59,7 +59,8 @@ _TApplyContModsCbChanges = \
 
 def BuildInstanceHookEnv(name, primary_node_name, secondary_node_names, os_type,
                          status, minmem, maxmem, vcpus, nics, disk_template,
-                         disks, bep, hvp, hypervisor_name, tags):
+                         disks, bep, hvp, hypervisor_name, tags,
+                         nics_additional=None):
   """Builds instance related env variables for hooks
 
   This builds the hook environment from individual variables.
@@ -95,6 +96,9 @@ def BuildInstanceHookEnv(name, primary_node_name, secondary_node_names, os_type,
   @param hypervisor_name: the hypervisor for the instance
   @type tags: list
   @param tags: list of instance tags as strings
+  @type nics_additional: list
+  @param nics_additional: for each NIC, the list of (address, network)
+      tuples of its additional addresses, see L{NICListToAdditional}
   @rtype: dict
   @return: the hook environment for this instance
 
@@ -139,6 +143,9 @@ def BuildInstanceHookEnv(name, primary_node_name, secondary_node_names, os_type,
       if mode == constants.NIC_MODE_BRIDGED or \
          mode == constants.NIC_MODE_OVS:
         env["INSTANCE_NIC%d_BRIDGE" % idx] = link
+      if nics_additional is not None:
+        env.update(objects.NIC.AdditionalHooksDict(nics_additional[idx],
+                                                   "INSTANCE_NIC%d_" % idx))
   else:
     nic_count = 0
 
@@ -205,6 +212,7 @@ def BuildInstanceHookEnvByObject(lu, instance, secondary_nodes=None,
     "minmem": bep[constants.BE_MINMEM],
     "vcpus": bep[constants.BE_VCPUS],
     "nics": NICListToTuple(lu, instance.nics),
+    "nics_additional": NICListToAdditional(lu, instance.nics),
     "disk_template": disk_template,
     "disks": disks,
     "bep": bep,
@@ -403,6 +411,28 @@ def NICToTuple(lu, nic):
     netinfo = objects.Network.ToDict(nobj)
   return (nic.name, nic.uuid, nic.ip, nic.mac, mode, link, vlan,
           nic.network, netinfo)
+
+
+def NICListToAdditional(lu, nics):
+  """Build the list of additional addresses of NICs for hooks.
+
+  @type lu:  L{LogicalUnit}
+  @param lu: the logical unit on whose behalf we execute
+  @type nics: list of L{objects.NIC}
+  @param nics: the NICs
+  @rtype: list
+  @return: for each NIC, the list of (address, network) tuples of its
+      additional addresses, the network given as dictionary
+
+  """
+  result = []
+  for nic in nics:
+    addresses = []
+    for entry in nic.GetAdditional():
+      nobj = lu.cfg.GetNetwork(entry["network"])
+      addresses.append((entry["ip"], nobj and objects.Network.ToDict(nobj)))
+    result.append(addresses)
+  return result
 
 
 def NICListToTuple(lu, nics):
@@ -1246,6 +1276,133 @@ def ComputeFullBeParams(op, cluster):
   return cluster.SimpleFillBE(op.beparams)
 
 
+def ParseNicAdditional(value):
+  """Parses the additional addresses of a NIC.
+
+  @type value: string or None
+  @param value: C{+}-separated list of C{network:address} pairs, where the
+      address is an IP address or C{pool}; the pairs are split at the first
+      colon only, so that IPv6 addresses can be given
+  @rtype: list of tuples
+  @return: (network, address) tuples
+  @raise errors.OpPrereqError: if the value is invalid
+
+  """
+  if not value or value.lower() == constants.VALUE_NONE:
+    return []
+
+  result = []
+  for item in value.split("+"):
+    (network, _, address) = item.partition(":")
+    if not network or not address:
+      raise errors.OpPrereqError("Invalid additional address '%s', expected"
+                                 " network:address" % item,
+                                 errors.ECODE_INVAL)
+    if address.lower() == constants.NIC_IP_POOL:
+      address = constants.NIC_IP_POOL
+    elif not netutils.IPAddress.IsValid(address):
+      raise errors.OpPrereqError("Invalid IP address '%s'" % address,
+                                 errors.ECODE_INVAL)
+    result.append((network, address))
+  return result
+
+
+def ComputeNicAdditional(cfg, value):
+  """Computes the additional addresses of a NIC.
+
+  @type value: string or None
+  @param value: the additional addresses, see L{ParseNicAdditional}
+  @rtype: list of dicts
+  @return: the additional addresses as stored in L{objects.NIC}, which may
+      still contain C{pool} as address
+  @raise errors.OpPrereqError: if a network doesn't exist or isn't of type
+      layer3, or an address is given twice
+
+  """
+  result = []
+  for (network, address) in ParseNicAdditional(value):
+    net_uuid = cfg.LookupNetwork(network)
+    nobj = cfg.GetNetwork(net_uuid)
+    if nobj.type != constants.NETWORK_TYPE_LAYER3:
+      raise errors.OpPrereqError("Additional addresses must be taken from"
+                                 " networks of type '%s', but network '%s'"
+                                 " is of type '%s'" %
+                                 (constants.NETWORK_TYPE_LAYER3, nobj.name,
+                                  nobj.type), errors.ECODE_INVAL)
+    entry = {"network": net_uuid, "ip": address}
+    if address != constants.NIC_IP_POOL and entry in result:
+      raise errors.OpPrereqError("Additional address %s of network '%s' is"
+                                 " given twice" % (address, nobj.name),
+                                 errors.ECODE_INVAL)
+    result.append(entry)
+  return result
+
+
+def CheckNicPrimaryNetwork(cfg, net):
+  """Checks that a network can be the primary network of a NIC.
+
+  @type net: string
+  @param net: the name or UUID of the network
+  @raise errors.OpPrereqError: if the network is of type layer3
+
+  """
+  nobj = cfg.GetNetwork(cfg.LookupNetwork(net))
+  if nobj.type != constants.NETWORK_TYPE_LAYER2_LAYER3:
+    raise errors.OpPrereqError("Network '%s' is of type '%s' and can't be the"
+                               " network of a NIC, use it for additional"
+                               " addresses instead" % (nobj.name, nobj.type),
+                               errors.ECODE_INVAL)
+
+
+def ReserveNicAdditional(lu, additional, node_uuid, check=True):
+  """Reserves the additional addresses of a NIC.
+
+  Addresses given as C{pool} are allocated from their networks and replaced
+  in C{additional}. If a network is connected to node groups, the node's
+  group must be among them.
+
+  @type additional: list of dicts
+  @param additional: the additional addresses, see L{ComputeNicAdditional}
+  @type node_uuid: string
+  @param node_uuid: the primary node of the instance
+  @type check: bool
+  @param check: whether to check for conflicts with reserved addresses
+
+  """
+  group_uuid = lu.cfg.GetNodeInfo(node_uuid).group
+  connected = {}
+  for group in lu.cfg.GetAllNodeGroupsInfo().values():
+    for net_uuid in group.networks:
+      connected.setdefault(net_uuid, set()).add(group.uuid)
+
+  for entry in additional:
+    net_uuid = entry["network"]
+    net_name = lu.cfg.GetNetwork(net_uuid).name
+    if net_uuid in connected and group_uuid not in connected[net_uuid]:
+      raise errors.OpPrereqError("Network '%s' is not connected to the node"
+                                 " group of node %s" %
+                                 (net_name, lu.cfg.GetNodeName(node_uuid)),
+                                 errors.ECODE_INVAL)
+
+    if entry["ip"] == constants.NIC_IP_POOL:
+      try:
+        entry["ip"] = lu.cfg.GenerateIp(net_uuid, lu.proc.GetECId())
+      except errors.ReservationError:
+        raise errors.OpPrereqError("Unable to get a free IP from network %s" %
+                                   net_name, errors.ECODE_STATE)
+      lu.LogInfo("Chose additional IP %s from network %s", entry["ip"],
+                 net_name)
+    else:
+      try:
+        lu.cfg.ReserveIp(net_uuid, entry["ip"], lu.proc.GetECId(),
+                         check=check)
+      except errors.ReservationError:
+        raise errors.OpPrereqError("IP address %s already in use or does not"
+                                   " belong to network %s" %
+                                   (entry["ip"], net_name),
+                                   errors.ECODE_NOTUNIQUE)
+
+
 def ComputeNics(op, cluster, default_ip, cfg, ec_id):
   """Computes the nics.
 
@@ -1277,6 +1434,10 @@ def ComputeNics(op, cluster, default_ip, cfg, ec_id):
         raise errors.OpPrereqError("If network is given, no mode or link"
                                    " is allowed to be passed",
                                    errors.ECODE_INVAL)
+      CheckNicPrimaryNetwork(cfg, net)
+
+    additional = ComputeNicAdditional(cfg,
+                                      nic.get(constants.INIC_ADDITIONAL, None))
 
     # ip validity checks
     if ip is None or ip.lower() == constants.VALUE_NONE:
@@ -1303,7 +1464,8 @@ def ComputeNics(op, cluster, default_ip, cfg, ec_id):
       nic_ip = ip
 
     # TODO: check the ip address for uniqueness
-    if nic_mode == constants.NIC_MODE_ROUTED and not nic_ip and not net:
+    if (nic_mode == constants.NIC_MODE_ROUTED and not nic_ip and not net and
+        not additional):
       raise errors.OpPrereqError("Routed nic mode requires an ip address"
                                  " if not attached to a network",
                                  errors.ECODE_INVAL)
@@ -1341,7 +1503,8 @@ def ComputeNics(op, cluster, default_ip, cfg, ec_id):
     if name is not None and name.lower() == constants.VALUE_NONE:
       name = None
     nic_obj = objects.NIC(mac=mac, ip=nic_ip, name=name,
-                          network=net_uuid, nicparams=nicparams)
+                          network=net_uuid, additional=additional,
+                          nicparams=nicparams)
     nic_obj.uuid = cfg.GenerateUniqueID(ec_id)
     nics.append(nic_obj)
 

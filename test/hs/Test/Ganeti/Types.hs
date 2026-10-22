@@ -148,6 +148,8 @@ $(genArbitrary ''NICMode)
 
 $(genArbitrary ''ReservationKind)
 
+$(genArbitrary ''NetworkType)
+
 $(genArbitrary ''JobStatus)
 
 $(genArbitrary ''FinalizedJobStatus)

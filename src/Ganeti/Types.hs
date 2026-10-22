@@ -112,6 +112,8 @@ module Ganeti.Types
   , NICMode(..)
   , ReservationKind(..)
   , reservationKindToRaw
+  , NetworkType(..)
+  , networkTypeToRaw
   , nICModeToRaw
   , JobStatus(..)
   , jobStatusToRaw
@@ -703,6 +705,13 @@ $(THH.declareLADT ''String "ReservationKind"
   , ("ReservationShared", "shared")
   ])
 $(THH.makeJSONInstance ''ReservationKind)
+
+-- | The type of a network, stating which layers it describes.
+$(THH.declareLADT ''String "NetworkType"
+  [ ("NetworkL2L3", "layer2+layer3")
+  , ("NetworkL3",   "layer3")
+  ])
+$(THH.makeJSONInstance ''NetworkType)
 
 -- | The JobStatus data type. Note that this is ordered especially
 -- such that greater\/lesser comparison on values of this type makes

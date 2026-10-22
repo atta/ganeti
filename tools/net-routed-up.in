@@ -31,19 +31,26 @@ source @PKGLIBDIR@/net-common
 
 ip link set $INTERFACE up
 
-if [ -z "$IP" ]; then
+# The primary and the additional addresses of the NIC
+ADDRESSES=($IP $(additional_ips))
+
+if [ ${#ADDRESSES[@]} -eq 0 ]; then
     echo "Routed NIC but no IP address specified"
     exit 1
 fi
 
-# Route traffic targeted at the IP to the interface
+# Route traffic targeted at the IPs to the interface
 if [ -n "$LINK" ]; then
     while ip rule del dev $INTERFACE; do :; done
     ip rule add dev $INTERFACE table $LINK
-    ip route replace $IP table $LINK proto static dev $INTERFACE
+    for ADDRESS in "${ADDRESSES[@]}"; do
+        ip route replace $ADDRESS table $LINK proto static dev $INTERFACE
+    done
 
 else
-    ip route replace $IP proto static dev $INTERFACE
+    for ADDRESS in "${ADDRESSES[@]}"; do
+        ip route replace $ADDRESS proto static dev $INTERFACE
+    done
 fi
 
 # Allow routing and arp proxying, or ndp proxying (IPv6)

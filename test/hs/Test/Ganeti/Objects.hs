@@ -159,6 +159,8 @@ $(genArbitrary ''AdminStateSource)
 
 $(genArbitrary ''PartialNicParams)
 
+$(genArbitrary ''NicAdditional)
+
 $(genArbitrary ''PartialNic)
 
 instance Arbitrary ForthcomingInstanceData where
@@ -271,7 +273,7 @@ enhanceInstWithNets inst nets = do
   -- generate some more networks than the given ones
   num_more_nets <- choose (0,3)
   more_nets <- vectorOf num_more_nets genUUID
-  let genNic net = PartialNic mac ip nicparams net name uuid
+  let genNic net = PartialNic mac ip nicparams net name [] uuid
       partial_nics = map (genNic . Just)
                          (List.nub (nets ++ more_nets))
       new_inst = case inst of
@@ -402,11 +404,12 @@ genValidNetwork = do
   let prefixes =
         catMaybes [ net >>= readIpNetwork . show, net6 >>= readIpNetwork ]
   reserved <- concat <$> mapM genReservedRanges prefixes
+  net_type <- arbitrary
   uuid <- arbitrary
   ctime <- arbitrary
   mtime <- arbitrary
   let n = Network name mac_prefix net net6 gateway
-          gateway6 reserved uuid ctime mtime 0 emptyTagSet
+          gateway6 reserved net_type uuid ctime mtime 0 emptyTagSet
   return n
 
 -- | Generates sorted, disjoint reserved ranges inside a network.

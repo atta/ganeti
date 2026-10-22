@@ -72,8 +72,8 @@ from ganeti.cmdlib.instance_utils import \
   CheckHostnameSane, CheckOpportunisticLocking, \
   ComputeFullBeParams, ComputeNics, GetClusterDomainSecret, \
   CheckInstanceExistence, CreateInstanceAllocRequest, BuildInstanceHookEnv, \
-  NICListToTuple, CheckNicsBridgesExist, CheckCompressionTool, \
-  ResolveOvmfTemplates
+  NICListToTuple, NICListToAdditional, ReserveNicAdditional, \
+  CheckNicsBridgesExist, CheckCompressionTool, ResolveOvmfTemplates
 from ganeti.hypervisor.hv_kvm.validation import uses_ovmf
 import ganeti.masterd.instance
 
@@ -475,6 +475,7 @@ class LUInstanceCreate(LogicalUnit):
       maxmem=self.be_full[constants.BE_MAXMEM],
       vcpus=self.be_full[constants.BE_VCPUS],
       nics=NICListToTuple(self, self.nics),
+      nics_additional=NICListToAdditional(self, self.nics),
       disk_template=self.op.disk_template,
       # Note that self.disks here is not a list with objects.Disk
       # but with dicts as returned by ComputeDisks.
@@ -573,8 +574,8 @@ class LUInstanceCreate(LogicalUnit):
       for idx in range(constants.MAX_NICS):
         if einfo.has_option(constants.INISECT_INS, "nic%d_mac" % idx):
           ndict = {}
-          for name in [constants.INIC_IP,
-                       constants.INIC_MAC, constants.INIC_NAME]:
+          for name in [constants.INIC_IP, constants.INIC_MAC,
+                       constants.INIC_NAME, constants.INIC_ADDITIONAL]:
             nic_param_name = "nic%d_%s" % (idx, name)
             if einfo.has_option(constants.INISECT_INS, nic_param_name):
               v = einfo.get(constants.INISECT_INS, "nic%d_%s" % (idx, name))
@@ -962,6 +963,9 @@ class LUInstanceCreate(LogicalUnit):
       # net is None, ip None or given
       elif self.op.conflicts_check:
         CheckForConflictingIp(self, nic.ip, self.pnode.uuid)
+
+      ReserveNicAdditional(self, nic.GetAdditional(), self.pnode.uuid,
+                           check=self.op.conflicts_check)
 
     # mirror node verification
     if self.op.disk_template in constants.DTS_INT_MIRROR:

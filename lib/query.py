@@ -1806,6 +1806,22 @@ def _GetInstAllNicNetworkNames(ctx, inst):
   return result
 
 
+def _GetNicAdditional(ctx, nic):
+  """Get the additional addresses of a NIC.
+
+  @type ctx: L{InstanceQueryData}
+  @type nic: L{objects.NIC}
+  @param nic: NIC object
+  @return: (network name, address) pairs
+
+  """
+  result = []
+  for entry in nic.GetAdditional():
+    net = ctx.networks.get(entry["network"], None)
+    result.append((net.name if net else entry["network"], entry["ip"]))
+  return result
+
+
 def _GetInstAllNicVlans(ctx, inst):
   """Get all network VLANs for an instance.
 
@@ -1923,7 +1939,12 @@ def _GetInstanceNetworkFields():
      lambda ctx, inst: [nic.network for nic in inst.nics]),
     (_MakeField("nic.networks.names", "NIC_networks_names", QFT_OTHER,
                 "List containing each interface's network"),
-     IQ_NETWORKS, 0, _GetInstAllNicNetworkNames)
+     IQ_NETWORKS, 0, _GetInstAllNicNetworkNames),
+    (_MakeField("nic.additionals", "NIC_additionals", QFT_OTHER,
+                "List containing each network interface's additional"
+                " addresses, as (network name, address) pairs"),
+     IQ_NETWORKS, 0,
+     lambda ctx, inst: [_GetNicAdditional(ctx, nic) for nic in inst.nics]),
     ]
 
   # NICs by number
@@ -1960,6 +1981,10 @@ def _GetInstanceNetworkFields():
       (_MakeField("nic.network.name/%s" % i, "NicNetworkName/%s" % i, QFT_TEXT,
                   "Network name of %s network interface" % numtext),
        IQ_NETWORKS, 0, _GetInstNic(i, _GetInstNicNetworkName)),
+      (_MakeField("nic.additional/%s" % i, "NicAdditional/%s" % i, QFT_OTHER,
+                  "Additional addresses of %s network interface" % numtext),
+       IQ_NETWORKS, 0,
+       _GetInstNic(i, lambda ctx, _, nic: _GetNicAdditional(ctx, nic))),
       ])
 
   aliases = [
@@ -2841,6 +2866,8 @@ class NetworkQueryData(object):
 
 _NETWORK_SIMPLE_FIELDS = {
   "name": ("Network", QFT_TEXT, 0, "Name"),
+  "type": ("Type", QFT_TEXT, 0,
+           "Network type, stating which layers the network describes"),
   "network": ("Subnet", QFT_TEXT, 0, "IPv4 subnet"),
   "gateway": ("Gateway", QFT_OTHER, 0, "IPv4 gateway"),
   "network6": ("IPv6Subnet", QFT_OTHER, 0, "IPv6 subnet"),

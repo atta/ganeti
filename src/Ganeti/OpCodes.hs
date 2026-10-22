@@ -938,6 +938,7 @@ $(genOpCode "OpCode"
      , pNetworkAddRsvdIps
      , pIpConflictsCheck
      , withDoc "Network tags" pInstTags
+     , pNetworkType
      ],
      "network_name")
   , ("OpNetworkRemove",
@@ -964,6 +965,7 @@ $(genOpCode "OpCode"
      , pNetworkMacPrefixSet
      , withDoc "Which external IP addresses to reserve" pNetworkAddRsvdIps
      , pNetworkRemoveRsvdIps
+     , pNetworkType
      ],
      "network_name")
   , ("OpNetworkConnect",

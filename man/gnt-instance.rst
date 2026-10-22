@@ -174,7 +174,19 @@ network
     link and mode must not be specified. Note that the mode and link
     depend on the network-to-nodegroup connection, thus allowing
     different nodegroups to be connected to the same network in
-    different ways.
+    different ways. The network must be of type ``layer2+layer3``.
+
+additional
+    additional addresses of the NIC, as a ``+``-separated list of
+    *network*:*address* pairs. The networks must be of type ``layer3``
+    (see **gnt-network**\(8)), and *address* is either an IP address
+    of the network or ``pool`` to allocate a free one. The pairs are
+    split at the first colon only, so IPv6 addresses can be given as
+    usual, e.g. ``additional=pub6:pool+ll:fe80::2``. If a network is
+    connected to node groups, the instance's node group must be among
+    them. When modifying a NIC, the given list replaces the current one
+    and addresses that are no longer used are released; an empty value
+    removes all additional addresses.
 
 name
    this option specifies a name for the NIC, which can be used as a NIC

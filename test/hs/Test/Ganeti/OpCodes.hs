@@ -518,7 +518,7 @@ instance Arbitrary OpCodes.OpCode where
         OpCodes.OpNetworkAdd <$> genNameNE <*> genMaybe genIPv4Network <*>
           genMaybe genIPv4Address <*> pure Nothing <*> pure Nothing <*>
           genMaybe genMacPrefix <*> genMaybe (listOf genIPAddressRange) <*>
-          arbitrary <*> (genTags >>= mapM mkNonEmpty)
+          arbitrary <*> (genTags >>= mapM mkNonEmpty) <*> arbitrary
       "OP_NETWORK_REMOVE" ->
         OpCodes.OpNetworkRemove <$> genNameNE <*> arbitrary
       "OP_NETWORK_RENAME" ->
@@ -527,10 +527,11 @@ instance Arbitrary OpCodes.OpCode where
         OpCodes.OpNetworkSetParams <$> genNameNE <*>
           genMaybe genIPv4Address <*> pure Nothing <*> pure Nothing <*>
           genMaybe genMacPrefix <*> genMaybe (listOf genIPAddressRange) <*>
-          genMaybe (listOf genIPAddressRange)
+          genMaybe (listOf genIPAddressRange) <*> arbitrary
       "OP_NETWORK_CONNECT" ->
         OpCodes.OpNetworkConnect <$> genNameNE <*> genNameNE <*>
-          arbitrary <*> genNameNE <*> genPrintableAsciiString <*> arbitrary
+          arbitrary <*> genMaybe genNameNE <*> genPrintableAsciiString <*>
+          arbitrary
       "OP_NETWORK_DISCONNECT" ->
         OpCodes.OpNetworkDisconnect <$> genNameNE <*> genNameNE
       "OP_RESTRICTED_COMMAND" ->

@@ -518,8 +518,14 @@ class ConfigData(ConfigObject):
 
 
 class NIC(ConfigObject):
-  """Config object representing a network card."""
-  __slots__ = ["name", "mac", "ip", "network",
+  """Config object representing a network card.
+
+  The additional addresses of a NIC are a list of dicts with the keys
+  C{ip} and C{network} (the UUID of a layer 3 network). When sent to a
+  node, they also contain C{netinfo}, see L{netinfo}.
+
+  """
+  __slots__ = ["name", "mac", "ip", "network", "additional",
                "nicparams", "netinfo", "pci", "hvinfo"] + _UUID
 
   # Valid VLAN specification: either an access (untagged) VLAN, optionally
@@ -527,6 +533,45 @@ class NIC(ConfigObject):
   # marks the untagged VLAN, a leading colon introduces tagged VLANs.
   _VLAN_RE = re.compile(
     r"^(\.[1-9][0-9]*(:[1-9][0-9]*)*|:[1-9][0-9]*(:[1-9][0-9]*)*)$")
+
+  def GetAdditional(self):
+    """Returns the additional addresses of the NIC.
+
+    """
+    return self.additional or []
+
+  @staticmethod
+  def AdditionalHooksDict(addresses, prefix=""):
+    """Export a dictionary used by hooks with additional addresses.
+
+    @type addresses: list of tuples
+    @param addresses: (address, network) tuples, the network given as
+        dictionary as returned by L{Network.ToDict}, or C{None}
+    @type prefix: String
+    @param prefix: Prefix to prepend to the dict entries
+
+    """
+    result = {
+      "%sADDITIONAL_COUNT" % prefix: str(len(addresses)),
+      }
+    for (idx, (address, netinfo)) in enumerate(addresses):
+      addr_prefix = "%sADDITIONAL%d_" % (prefix, idx)
+      result["%sIP" % addr_prefix] = address
+      if netinfo:
+        nobj = Network.FromDict(dict(netinfo))
+        result.update(nobj.HooksDict(addr_prefix))
+    return result
+
+  def GetAdditionalHooksDict(self, prefix=""):
+    """Export a dictionary with the additional addresses of the NIC.
+
+    The networks are taken from the C{netinfo} of the additional
+    addresses, which is set when sending the NIC to a node.
+
+    """
+    return self.AdditionalHooksDict([(entry["ip"], entry.get("netinfo"))
+                                     for entry in self.GetAdditional()],
+                                    prefix)
 
   @classmethod
   def CheckParameterSyntax(cls, nicparams):
@@ -2412,6 +2457,7 @@ class Network(TaggableObject):
     "gateway",
     "gateway6",
     "reserved_ranges",
+    "type",
     ] + _TIMESTAMPS + _UUID
 
   def UpgradeConfig(self):
@@ -2420,6 +2466,8 @@ class Network(TaggableObject):
     """
     if self.reserved_ranges is None:
       self.reserved_ranges = []
+    if self.type is None:
+      self.type = constants.NETWORK_TYPE_LAYER2_LAYER3
 
   def HooksDict(self, prefix=""):
     """Export a dictionary used by hooks with a network's information.
@@ -2443,6 +2491,8 @@ class Network(TaggableObject):
       result["%sNETWORK_GATEWAY6" % prefix] = self.gateway6
     if self.mac_prefix:
       result["%sNETWORK_MAC_PREFIX" % prefix] = self.mac_prefix
+    if self.type:
+      result["%sNETWORK_TYPE" % prefix] = self.type
 
     return result
 

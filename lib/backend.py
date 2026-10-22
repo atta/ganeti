@@ -4412,6 +4412,7 @@ def OSEnvironment(instance, inst_os, debug=0):
     if nic.netinfo:
       nobj = objects.Network.FromDict(nic.netinfo)
       result.update(nobj.HooksDict("NIC_%d_" % idx))
+    result.update(nic.GetAdditionalHooksDict("NIC_%d_" % idx))
     if constants.HV_NIC_TYPE in instance.hvparams:
       result["NIC_%d_FRONTEND_TYPE" % idx] = \
         instance.hvparams[constants.HV_NIC_TYPE]
@@ -4615,6 +4616,9 @@ def FinalizeExport(instance, snap_disks):
                "%s" % nic.network)
     config.set(constants.INISECT_INS, "nic%d_name" % nic_count,
                "%s" % nic.name)
+    config.set(constants.INISECT_INS, "nic%d_additional" % nic_count,
+               "+".join("%s:%s" % (entry["network"], entry["ip"])
+                        for entry in nic.GetAdditional()))
     for param in constants.NICS_PARAMETER_TYPES:
       config.set(constants.INISECT_INS, "nic%d_%s" % (nic_count, param),
                  "%s" % nic.nicparams.get(param, None))

@@ -148,6 +148,7 @@ __all__ = [
   "NET_OPT",
   "NETWORK6_OPT",
   "NETWORK_OPT",
+  "NETWORK_TYPE_OPT",
   "NEW_CLUSTER_CERT_OPT",
   "NEW_CLUSTER_DOMAIN_SECRET_OPT",
   "NEW_CONFD_HMAC_KEY_OPT",
@@ -1534,6 +1535,13 @@ NETWORK6_OPT = cli_option("--network6",
 GATEWAY6_OPT = cli_option("--gateway6",
                           action="store", default=None, dest="gateway6",
                           help="IP6 address of the router (gateway)")
+
+NETWORK_TYPE_OPT = cli_option("--type", dest="network_type",
+                              action="store", default=None,
+                              choices=list(constants.NETWORK_TYPES),
+                              help="Network type, stating which layers the"
+                              " network describes (%s)" %
+                              utils.CommaJoin(sorted(constants.NETWORK_TYPES)))
 
 NOCONFLICTSCHECK_OPT = cli_option("--no-conflicts-check",
                                   dest="conflicts_check",

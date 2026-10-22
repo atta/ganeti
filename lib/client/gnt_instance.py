@@ -1092,13 +1092,13 @@ def _FormatBlockDevInfo(idx, top_level, dev, roman):
   return data
 
 
-def _FormatInstanceNicInfo(idx, nic, roman=False):
+def _FormatInstanceNicInfo(idx, nic, additional, roman=False):
   """Helper function for L{_FormatInstanceInfo()}"""
   (name, uuid, ip, mac, mode, link, vlan, _, netinfo) = nic
   network_name = None
   if netinfo:
     network_name = netinfo["name"]
-  return [
+  result = [
     ("nic/%s" % str(compat.TryToRoman(idx, roman)), ""),
     ("MAC", str(mac)),
     ("IP", str(ip)),
@@ -1109,6 +1109,13 @@ def _FormatInstanceNicInfo(idx, nic, roman=False):
     ("UUID", str(uuid)),
     ("name", str(name)),
     ]
+  if additional:
+    result.append(("additional",
+                   utils.CommaJoin("%s:%s" % (add_netinfo["name"]
+                                              if add_netinfo else "?",
+                                              address)
+                                   for (address, add_netinfo) in additional)))
+  return result
 
 
 def _FormatInstanceNodesInfo(instance):
@@ -1195,8 +1202,11 @@ def _FormatInstanceInfo(instance, roman_integers):
      FormatParamsDictInfo(instance["be_instance"], be_actual,
                           roman_integers)),
     ("NICs", [
-      _FormatInstanceNicInfo(idx, nic, roman_integers)
-      for (idx, nic) in enumerate(instance["nics"])
+      _FormatInstanceNicInfo(idx, nic, additional, roman_integers)
+      for (idx, (nic, additional)) in
+        enumerate(zip(instance["nics"],
+                      instance.get("nics_additional",
+                                   [[]] * len(instance["nics"]))))
       ]),
     ("Disk template", instance["disk_template"]),
     ("Disks", [

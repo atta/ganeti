@@ -630,6 +630,8 @@ class XenHypervisor(hv_base.BaseHypervisor):
       netinfo = objects.Network.FromDict(nic.netinfo)
       for k, v in netinfo.HooksDict().items():
         data.write("%s=\"%s\"\n" % (k, v))
+    for k, v in nic.GetAdditionalHooksDict().items():
+      data.write("%s=\"%s\"\n" % (k, v))
 
     data.write("MAC=%s\n" % nic.mac)
     if nic.ip:

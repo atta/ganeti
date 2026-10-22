@@ -41,7 +41,7 @@ from ganeti.cmdlib.common import CheckNodeGroupInstances
 
 
 def _BuildNetworkHookEnv(name, subnet, gateway, network6, gateway6,
-                         mac_prefix, tags):
+                         mac_prefix, tags, net_type):
   """Builds network related env variables for hooks
 
   This builds the hook environment from individual variables.
@@ -60,6 +60,8 @@ def _BuildNetworkHookEnv(name, subnet, gateway, network6, gateway6,
   @param mac_prefix: the mac_prefix
   @type tags: list
   @param tags: the tags of the network
+  @type net_type: string
+  @param net_type: the type of the network
 
   """
   env = {}
@@ -77,8 +79,40 @@ def _BuildNetworkHookEnv(name, subnet, gateway, network6, gateway6,
     env["NETWORK_MAC_PREFIX"] = mac_prefix
   if tags:
     env["NETWORK_TAGS"] = " ".join(tags)
+  if net_type:
+    env["NETWORK_TYPE"] = net_type
 
   return env
+
+
+def _NicUsesNetwork(nic, net_uuid):
+  """Checks whether a NIC references a network.
+
+  The network may be the NIC's primary network or the network of one of its
+  additional addresses.
+
+  """
+  return (nic.network == net_uuid or
+          any(entry["network"] == net_uuid for entry in nic.GetAdditional()))
+
+
+def _GetNetworkUsers(cfg, net_uuid):
+  """Returns the names of the instances with NICs referencing a network.
+
+  """
+  return utils.NiceSort(inst.name
+                        for inst in cfg.GetAllInstancesInfo().values()
+                        if any(_NicUsesNetwork(nic, net_uuid)
+                               for nic in inst.nics))
+
+
+def _CheckNetworkType(net_type, mac_prefix):
+  """Checks the type of a network against its parameters.
+
+  """
+  if net_type == constants.NETWORK_TYPE_LAYER3 and mac_prefix:
+    raise errors.OpPrereqError("Networks of type '%s' can't have a MAC"
+                               " prefix" % net_type, errors.ECODE_INVAL)
 
 
 class LUNetworkAdd(LogicalUnit):
@@ -100,6 +134,9 @@ class LUNetworkAdd(LogicalUnit):
     if self.op.mac_prefix:
       self.op.mac_prefix = \
         utils.NormalizeAndValidateThreeOctetMacPrefix(self.op.mac_prefix)
+    if self.op.network_type is None:
+      self.op.network_type = constants.NETWORK_TYPE_LAYER2_LAYER3
+    _CheckNetworkType(self.op.network_type, self.op.mac_prefix)
 
   def ExpandNames(self):
     self.network_uuid = self.cfg.GenerateUniqueID(self.proc.GetECId())
@@ -150,6 +187,7 @@ class LUNetworkAdd(LogicalUnit):
       "gateway6": self.op.gateway6,
       "mac_prefix": self.op.mac_prefix,
       "tags": self.op.tags,
+      "net_type": self.op.network_type,
       }
     return _BuildNetworkHookEnv(**args)
 
@@ -163,6 +201,7 @@ class LUNetworkAdd(LogicalUnit):
                            network6=self.op.network6,
                            gateway6=self.op.gateway6,
                            mac_prefix=self.op.mac_prefix,
+                           type=self.op.network_type,
                            uuid=self.network_uuid)
     # Initialize the associated address pool
     try:
@@ -243,6 +282,14 @@ class LUNetworkRemove(LogicalUnit):
                       (self.op.network_name,
                        utils.CommaJoin(utils.NiceSort(node_groups))))
       raise errors.OpPrereqError("Network still connected", errors.ECODE_STATE)
+
+    users = _GetNetworkUsers(self.cfg, self.network_uuid)
+    if users:
+      raise errors.OpPrereqError("Network '%s' is still used by the following"
+                                 " instances: %s" %
+                                 (self.op.network_name,
+                                  utils.CommaJoin(users)),
+                                 errors.ECODE_STATE)
 
   def BuildHooksEnv(self):
     """Build hooks env.
@@ -371,6 +418,7 @@ class LUNetworkSetParams(LogicalUnit):
     self.network6 = self.network.network6
     self.gateway6 = self.network.gateway6
     self.tags = self.network.tags
+    self.net_type = self.network.type
 
     if self.op.gateway:
       if self.op.gateway == constants.VALUE_NONE:
@@ -396,6 +444,23 @@ class LUNetworkSetParams(LogicalUnit):
         self.network6 = None
       else:
         self.network6 = self.op.network6
+
+    if self.op.network_type and self.op.network_type != self.net_type:
+      self.net_type = self.op.network_type
+      users = _GetNetworkUsers(self.cfg, self.network_uuid)
+      if users:
+        raise errors.OpPrereqError("The type of a network can't be changed"
+                                   " while it is used by instances: %s" %
+                                   utils.CommaJoin(users), errors.ECODE_STATE)
+      groups = [group.name
+                for group in self.cfg.GetAllNodeGroupsInfo().values()
+                if self.network_uuid in group.networks]
+      if groups:
+        raise errors.OpPrereqError("The type of a network can't be changed"
+                                   " while it is connected to node groups:"
+                                   " %s" % utils.CommaJoin(groups),
+                                   errors.ECODE_STATE)
+    _CheckNetworkType(self.net_type, self.mac_prefix)
 
     # Check the network as it will be after the modification against the
     # addresses used by instances
@@ -434,6 +499,7 @@ class LUNetworkSetParams(LogicalUnit):
       "gateway6": self.gateway6,
       "mac_prefix": self.mac_prefix,
       "tags": self.tags,
+      "net_type": self.net_type,
       }
     return _BuildNetworkHookEnv(**args)
 
@@ -456,6 +522,9 @@ class LUNetworkSetParams(LogicalUnit):
 
     if self.op.mac_prefix:
       self.network.mac_prefix = self.mac_prefix
+
+    if self.op.network_type:
+      self.network.type = self.net_type
 
     if self.op.network6:
       self.network.network6 = self.network6
@@ -571,8 +640,8 @@ class LUNetworkConnect(LogicalUnit):
   def BuildHooksEnv(self):
     ret = {
       "GROUP_NAME": self.group_name,
-      "GROUP_NETWORK_MODE": self.network_mode,
-      "GROUP_NETWORK_LINK": self.network_link,
+      "GROUP_NETWORK_MODE": self.network_mode or "",
+      "GROUP_NETWORK_LINK": self.network_link or "",
       "GROUP_NETWORK_VLAN": self.network_vlan,
       }
     return ret
@@ -591,17 +660,31 @@ class LUNetworkConnect(LogicalUnit):
     if self.op.conflicts_check:
       CheckNodeGroupInstances(self.cfg, self.group_uuid, owned_instance_names)
 
-    self.netparams = {
-      constants.NIC_MODE: self.network_mode,
-      constants.NIC_LINK: self.network_link,
-      constants.NIC_VLAN: self.network_vlan,
-      }
+    net_type = self.cfg.GetNetwork(self.network_uuid).type
+    if net_type == constants.NETWORK_TYPE_LAYER3:
+      # The connection only restricts the node groups in which instances
+      # may use the network
+      if self.network_mode or self.network_link or self.network_vlan:
+        raise errors.OpPrereqError("Networks of type '%s' can't be connected"
+                                   " with NIC parameters" % net_type,
+                                   errors.ECODE_INVAL)
+      self.netparams = {}
+    else:
+      if self.network_mode is None:
+        self.network_mode = constants.NICC_DEFAULTS[constants.NIC_MODE]
+      if self.network_link is None:
+        self.network_link = constants.NICC_DEFAULTS[constants.NIC_LINK]
+      self.netparams = {
+        constants.NIC_MODE: self.network_mode,
+        constants.NIC_LINK: self.network_link,
+        constants.NIC_VLAN: self.network_vlan,
+        }
 
-    try:
-      objects.NIC.CheckParameterSyntax(self.netparams)
-    except errors.ConfigurationError as err:
-      raise errors.OpPrereqError("Invalid network parameters: %s" % err,
-                                 errors.ECODE_INVAL)
+      try:
+        objects.NIC.CheckParameterSyntax(self.netparams)
+      except errors.ConfigurationError as err:
+        raise errors.OpPrereqError("Invalid network parameters: %s" % err,
+                                   errors.ECODE_INVAL)
 
     self.group = self.cfg.GetNodeGroup(self.group_uuid)
     #if self.network_mode == constants.NIC_MODE_BRIDGED:
@@ -666,9 +749,9 @@ class LUNetworkDisconnect(LogicalUnit):
 
     if self.connected:
       ret.update({
-        "GROUP_NETWORK_MODE": self.netparams[constants.NIC_MODE],
-        "GROUP_NETWORK_LINK": self.netparams[constants.NIC_LINK],
-        "GROUP_NETWORK_VLAN": self.netparams[constants.NIC_VLAN],
+        "GROUP_NETWORK_MODE": self.netparams.get(constants.NIC_MODE, ""),
+        "GROUP_NETWORK_LINK": self.netparams.get(constants.NIC_LINK, ""),
+        "GROUP_NETWORK_VLAN": self.netparams.get(constants.NIC_VLAN, ""),
         })
     return ret
 
@@ -695,7 +778,8 @@ class LUNetworkDisconnect(LogicalUnit):
     # We need this check only if network is not already connected
     else:
       _NetworkConflictCheck(
-        self, lambda nic: nic.network == self.network_uuid, "disconnect from",
+        self, lambda nic: _NicUsesNetwork(nic, self.network_uuid),
+        "disconnect from",
         [instance_info for (_, instance_info) in
          self.cfg.GetMultiInstanceInfoByName(owned_instances)])
       self.netparams = self.group.networks.get(self.network_uuid)

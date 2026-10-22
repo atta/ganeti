@@ -40,6 +40,7 @@ ADD
 | [\--network6=*network6*]
 | [\--gateway6=*gateway6*]
 | [\--mac-prefix=*macprefix*]
+| [\--type=*type*]
 | [\--submit] [\--print-jobid]
 | [\--no-conflicts-check]
 | {*network-name*}
@@ -47,6 +48,21 @@ ADD
 Creates a new network with the given name. The network will be unused
 initially. To connect it to a node group, use ``gnt-network connect``.
 All options are optional.
+
+The ``--type`` option states which layers the network describes:
+
+``layer2+layer3`` (default)
+  The network is a segment NICs are attached to (their ``network``
+  parameter). It carries layer 2 information, the MAC prefix and the
+  NIC parameters of its node group connections, and optionally IPv4
+  and IPv6 networks. Without any network it is a pure layer 2 segment.
+
+``layer3``
+  The network only provides addresses, which NICs get as additional
+  addresses (see the ``additional`` NIC parameter in
+  **gnt-instance**\(8)). It can't have a MAC prefix. Connecting it to
+  node groups is optional, and only restricts the node groups in which
+  instances may use it.
 
 The ``--network`` option allows you to specify the IPv4 network in a
 CIDR notation. Networks of any size up to /32 are supported. The network
@@ -103,6 +119,7 @@ MODIFY
 | [\--network6=*network6*]
 | [\--gateway6=*gateway6*]
 | [\--mac-prefix=*macprefix*]
+| [\--type=*type*]
 | [\--submit] [\--print-jobid]
 | {*network*}
 
@@ -110,6 +127,11 @@ Modifies parameters from the network.
 
 For ``--gateway``, ``--network6``, ``--gateway6`` and ``--mac-prefix``,
 the value ``none`` removes the corresponding setting.
+
+The type of a network can only be changed while no NIC references it
+and it isn't connected to any node group. A MAC prefix has to be
+removed before changing the type to ``layer3``, which can be done in the
+same command (``--mac-prefix none --type layer3``).
 
 The IPv4 network can't be modified. Create a new network if you want to
 do so. The IPv6 network can be modified as long as all reserved
@@ -131,7 +153,9 @@ REMOVE
 
 | **remove** [\--submit] [\--print-jobid] {*network*}
 
-Deletes the indicated network, which must be not connected to any node group.
+Deletes the indicated network, which must be not connected to any node
+group and not be used by any NIC, neither as its network nor for
+additional addresses.
 
 See **ganeti**\(7) for a description of ``--submit`` and other common options.
 
@@ -201,6 +225,11 @@ CONNECT
 Connect a network to given node groups (all if not specified) with the
 network parameters defined via the ``--nic-parameters`` option. Every
 network interface will inherit those parameters if assigned to a network.
+Unspecified parameters take their default values.
+
+Networks of type ``layer3`` are connected without NIC parameters; the
+connection only restricts the node groups in which instances may use
+the network.
 
 The ``--no-conflicts-check`` option can be used to skip the check for
 conflicting IP addresses.

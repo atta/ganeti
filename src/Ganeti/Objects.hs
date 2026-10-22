@@ -42,6 +42,7 @@ module Ganeti.Objects
   , FilledNicParams(..)
   , allNicParamFields
   , PartialNic(..)
+  , NicAdditional(..)
   , FileDriver(..)
   , DataCollectorConfig(..)
   , DiskTemplate(..)
@@ -260,6 +261,8 @@ $(buildObject "Network" "network" $
     simpleField "gateway6"         [t| String |]
   , defaultField [| [] |] $
     simpleField "reserved_ranges"  [t| [ReservedRange] |]
+  , defaultField [| NetworkL2L3 |] $
+    simpleField "type"             [t| NetworkType |]
   ]
   ++ uuidFields
   ++ timeStampFields

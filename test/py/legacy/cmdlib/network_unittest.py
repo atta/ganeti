@@ -82,6 +82,28 @@ class TestLUNetworkAdd(CmdlibTestCase):
                               conflicts_check=False)
     self.ExecOpCodeExpectOpExecError(op, "not inside the network")
 
+  def testAddLayer3(self):
+    op = opcodes.OpNetworkAdd(network_name="l3",
+                              network6="2001:db8::/64",
+                              network_type=constants.NETWORK_TYPE_LAYER3,
+                              conflicts_check=False)
+    self.ExecOpCode(op)
+    self.assertEqual(self._GetNetwork("l3").type, constants.NETWORK_TYPE_LAYER3)
+
+  def testAddDefaultType(self):
+    op = opcodes.OpNetworkAdd(network_name="net", conflicts_check=False)
+    self.ExecOpCode(op)
+    self.assertEqual(self._GetNetwork("net").type,
+                     constants.NETWORK_TYPE_LAYER2_LAYER3)
+
+  def testAddLayer3WithMacPrefix(self):
+    op = opcodes.OpNetworkAdd(network_name="l3",
+                              network6="2001:db8::/64",
+                              mac_prefix="aa:00:00",
+                              network_type=constants.NETWORK_TYPE_LAYER3,
+                              conflicts_check=False)
+    self.ExecOpCodeExpectOpPrereqError(op, "can't have a MAC prefix")
+
   def testAddGatewayWithoutSubnet(self):
     op = opcodes.OpNetworkAdd(network_name="net",
                               network6="2001:db8::/64",
@@ -204,6 +226,98 @@ class TestLUNetworkSetParams(CmdlibTestCase):
     self.ExecOpCode(op)
     self.assertEqual(self.net.network6, "2001:db8:1::/64")
     self.assertEqual(self.net.reserved_ranges, [_Extern("2001:db8:1::5")])
+
+
+class TestLUNetworkLayer3(CmdlibTestCase):
+  def setUp(self):
+    super(TestLUNetworkLayer3, self).setUp()
+
+    self.l3 = self.cfg.AddNewNetwork(network="203.0.113.0/24",
+                                     network6="2001:db8::/64",
+                                     net_type=constants.NETWORK_TYPE_LAYER3)
+
+  def _AddUser(self):
+    return self.cfg.AddNewInstance(nics=[
+      self.cfg.CreateNic(additional=[(self.l3, "2001:db8::5")])])
+
+  def testChangeType(self):
+    op = opcodes.OpNetworkSetParams(
+      network_name=self.l3.name,
+      network_type=constants.NETWORK_TYPE_LAYER2_LAYER3)
+    self.ExecOpCode(op)
+    self.assertEqual(self.l3.type, constants.NETWORK_TYPE_LAYER2_LAYER3)
+
+  def testChangeTypeToLayer3(self):
+    net = self.cfg.AddNewNetwork(network="192.0.2.0/24",
+                                 mac_prefix="aa:00:00")
+    op = opcodes.OpNetworkSetParams(network_name=net.name,
+                                    network_type=constants.NETWORK_TYPE_LAYER3)
+    self.ExecOpCodeExpectOpPrereqError(op, "can't have a MAC prefix")
+
+    op = self.CopyOpCode(op, mac_prefix=constants.VALUE_NONE)
+    self.ExecOpCode(op)
+    self.assertEqual(net.type, constants.NETWORK_TYPE_LAYER3)
+    self.assertEqual(net.mac_prefix, None)
+
+  def testChangeTypeUsed(self):
+    self._AddUser()
+    op = opcodes.OpNetworkSetParams(
+      network_name=self.l3.name,
+      network_type=constants.NETWORK_TYPE_LAYER2_LAYER3)
+    self.ExecOpCodeExpectOpPrereqError(op, "while it is used by instances")
+
+  def testChangeTypeConnected(self):
+    self.cfg.ConnectNetworkToGroup(self.l3, self.group, netparams={})
+    op = opcodes.OpNetworkSetParams(
+      network_name=self.l3.name,
+      network_type=constants.NETWORK_TYPE_LAYER2_LAYER3)
+    self.ExecOpCodeExpectOpPrereqError(
+      op, "while it is connected to node groups")
+
+  def testSetMacPrefix(self):
+    op = opcodes.OpNetworkSetParams(network_name=self.l3.name,
+                                    mac_prefix="aa:00:00")
+    self.ExecOpCodeExpectOpPrereqError(op, "can't have a MAC prefix")
+
+  def testConnect(self):
+    op = opcodes.OpNetworkConnect(network_name=self.l3.name,
+                                  group_name=self.group.name,
+                                  conflicts_check=False)
+    self.ExecOpCode(op)
+    self.assertEqual(self.group.networks[self.l3.uuid], {})
+
+  def testConnectWithNicParams(self):
+    op = opcodes.OpNetworkConnect(network_name=self.l3.name,
+                                  group_name=self.group.name,
+                                  network_mode=constants.NIC_MODE_ROUTED,
+                                  network_link="rt",
+                                  conflicts_check=False)
+    self.ExecOpCodeExpectOpPrereqError(op, "can't be connected with NIC")
+
+  def testConnectLayer2Defaults(self):
+    net = self.cfg.AddNewNetwork()
+    op = opcodes.OpNetworkConnect(network_name=net.name,
+                                  group_name=self.group.name,
+                                  conflicts_check=False)
+    self.ExecOpCode(op)
+    self.assertEqual(self.group.networks[net.uuid], {
+      constants.NIC_MODE: constants.NICC_DEFAULTS[constants.NIC_MODE],
+      constants.NIC_LINK: constants.NICC_DEFAULTS[constants.NIC_LINK],
+      constants.NIC_VLAN: "",
+      })
+
+  def testRemoveUsed(self):
+    inst = self._AddUser()
+    op = opcodes.OpNetworkRemove(network_name=self.l3.name)
+    self.ExecOpCodeExpectOpPrereqError(
+      op, "still used by the following instances: %s" % inst.name)
+
+  def testDisconnectUsed(self):
+    self.cfg.ConnectNetworkToGroup(self.l3, self.group, netparams={})
+    self._AddUser()
+    op = opcodes.OpNetworkDisconnect(network_name=self.l3.name,
+                                     group_name=self.group.name)
+    self.ExecOpCodeExpectOpPrereqError(op, "Conflicting IP addresses found")
 
 
 if __name__ == "__main__":

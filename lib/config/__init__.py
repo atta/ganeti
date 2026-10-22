@@ -1001,6 +1001,10 @@ class ConfigWriter(object):
 
     for instance in data.instances.values():
       for idx, nic in enumerate(instance.nics):
+        for entry in nic.GetAdditional():
+          _AddIpAddress("additional/%s/%s" % (entry["ip"], entry["network"]),
+                        "instance:%s/nic:%d/additional" % (instance.name, idx))
+
         if nic.ip is None:
           continue
 

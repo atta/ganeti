@@ -100,14 +100,19 @@ reservationKind net addr =
   listToMaybe [ rrKind r | r <- networkReservedRanges net
                          , rrStart r <= addr && addr <= rrEnd r ]
 
--- | The addresses of a network used by NICs.
+-- | The addresses of a network used by NICs, as their primary address or
+-- as an additional one.
 usedAddresses :: ConfigData -> String -> S.Set IpAddress
 usedAddresses cfg netUuid =
   S.fromList
     [ addr | inst <- Map.elems . fromContainer $ configInstances cfg
            , nic <- instNics inst
-           , nicNetwork nic == Just netUuid
-           , Just addr <- [nicIp nic >>= readIpAddress] ]
+           , (net, ip) <- (nicNetwork nic, nicIp nic)
+                          : [ (Just $ nicAdditionalNetwork a, Just ip')
+                            | a <- nicAdditional nic
+                            , let ip' = nicAdditionalIp a ]
+           , net == Just netUuid
+           , Just addr <- [ip >>= readIpAddress] ]
 
 -- | Checks whether an address is free, given the set of used addresses.
 isFree :: S.Set IpAddress -> Network -> IpAddress -> Bool

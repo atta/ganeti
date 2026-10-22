@@ -283,6 +283,11 @@ instanceFields =
        (\x -> MaybeForJSON (getNetworkName cfg <$> nicNetwork x))
        . instNics),
      QffNormal)
+  , (FieldDefinition "nic.additionals" "NIC_additionals" QFTOther
+     (nicAggDescPrefix ++ "additional addresses, as (network name, address)"
+      ++ " pairs"),
+     FieldConfig (\cfg -> rsNormal . map (getNicAdditional cfg) . instNics),
+     QffNormal)
   ] ++
 
   -- Per-nic parameter fields
@@ -317,6 +322,10 @@ instanceFields =
   , (fieldDefinitionCompleter "nic.bridge/%d" "NicBridge/%d" QFTText
      ("Bridge" ++ nicDescSuffix),
      getOptionalIndexedNicField getNicBridge, QffNormal)
+  , (fieldDefinitionCompleter "nic.additional/%d" "NicAdditional/%d" QFTOther
+     ("Additional addresses" ++ nicDescSuffix),
+     \index -> FieldConfig (\cfg inst -> rsMaybeUnavail $
+       getNicAdditional cfg <$> maybeAt index (instNics inst)), QffNormal)
   ] ++
 
   -- Live fields using special getters
@@ -356,6 +365,15 @@ nicAggDescPrefix = "List containing each network interface's "
 getNetworkName :: ConfigData -> String -> NonEmptyString
 getNetworkName cfg = networkName . (Map.!) (fromContainer $ configNetworks cfg)
                      . UTF8.fromString
+
+-- | The additional addresses of a NIC as (network name, address) pairs.
+getNicAdditional :: ConfigData -> PartialNic -> [(String, String)]
+getNicAdditional cfg =
+  map (\a -> (netName $ nicAdditionalNetwork a, nicAdditionalIp a))
+  . nicAdditional
+  where netName uuid = maybe uuid (fromNonEmpty . networkName)
+                       . Map.lookup (UTF8.fromString uuid)
+                       . fromContainer $ configNetworks cfg
 
 -- | Gets the bridge of a NIC.
 getNicBridge :: FilledNicParams -> Maybe String

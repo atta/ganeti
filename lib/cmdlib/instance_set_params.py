@@ -68,7 +68,9 @@ from ganeti.cmdlib.instance_utils import BuildInstanceHookEnvByObject, \
   UpdateMetadata, CheckForConflictingIp, \
   PrepareContainerMods, ComputeInstanceCommunicationNIC, \
   ApplyContainerMods, ComputeIPolicyInstanceSpecViolation, \
-  CheckNodesPhysicalCPUs, ResolveOvmfTemplates
+  CheckNodesPhysicalCPUs, NICListToAdditional, ParseNicAdditional, \
+  ComputeNicAdditional, ReserveNicAdditional, CheckNicPrimaryNetwork, \
+  ResolveOvmfTemplates
 from ganeti.hypervisor.hv_kvm.validation import uses_ovmf
 import ganeti.masterd.instance
 
@@ -82,6 +84,8 @@ class InstNicModPrivate(object):
   def __init__(self):
     self.params = None
     self.filled = None
+    # the new additional addresses, None if unchanged
+    self.additional = None
 
 
 class LUInstanceSetParams(LogicalUnit):
@@ -298,6 +302,10 @@ class LUInstanceSetParams(LogicalUnit):
                                      " mode or link should not",
                                      errors.ECODE_INVAL)
 
+      if constants.INIC_ADDITIONAL in params:
+        # only checks the syntax, the networks are checked later
+        ParseNicAdditional(params[constants.INIC_ADDITIONAL])
+
       if op == constants.DDM_ADD:
         macaddr = params.get(constants.INIC_MAC, None)
         if macaddr is None:
@@ -506,6 +514,7 @@ class LUInstanceSetParams(LogicalUnit):
         nics.append(NICToTuple(self, n))
 
       args["nics"] = nics
+      args["nics_additional"] = NICListToAdditional(self, self._new_nics)
 
     env = BuildInstanceHookEnvByObject(self, self.instance, override=args)
     if self.op.disk_template:
@@ -523,8 +532,32 @@ class LUInstanceSetParams(LogicalUnit):
         list(self.cfg.GetInstanceNodes(self.instance.uuid))
     return (nl, nl)
 
+  def _PrepareNicAdditional(self, params, private, old_additional,
+                            pnode_uuid):
+    """Prepares the modification of the additional addresses of a NIC.
+
+    The given addresses replace the current ones. New addresses are
+    reserved, addresses that are no longer used are released.
+
+    """
+    new_additional = ComputeNicAdditional(self.cfg,
+                                          params[constants.INIC_ADDITIONAL])
+    old_keys = [(entry["network"], entry["ip"]) for entry in old_additional]
+    ReserveNicAdditional(self,
+                         [entry for entry in new_additional
+                          if (entry["network"], entry["ip"]) not in old_keys],
+                         pnode_uuid, check=self.op.conflicts_check)
+
+    new_keys = [(entry["network"], entry["ip"]) for entry in new_additional]
+    for (net_uuid, address) in old_keys:
+      if (net_uuid, address) not in new_keys:
+        self.cfg.ReleaseIp(net_uuid, address, self.proc.GetECId())
+
+    private.additional = new_additional
+
   def _PrepareNicModification(self, params, private, old_ip, old_net_uuid,
-                              old_params, cluster, pnode_uuid):
+                              old_params, cluster, pnode_uuid,
+                              old_additional=None):
 
     update_params_dict = dict([(key, params[key])
                                for key in constants.NICS_PARAMETERS
@@ -538,6 +571,8 @@ class LUInstanceSetParams(LogicalUnit):
     if new_net_uuid_or_name:
       new_net_uuid = self.cfg.LookupNetwork(new_net_uuid_or_name)
       new_net_obj = self.cfg.GetNetwork(new_net_uuid)
+      if new_net_uuid != old_net_uuid:
+        CheckNicPrimaryNetwork(self.cfg, new_net_uuid)
 
     if old_net_uuid:
       old_net_obj = self.cfg.GetNetwork(old_net_uuid)
@@ -666,6 +701,10 @@ class LUInstanceSetParams(LogicalUnit):
       raise errors.OpPrereqError("Not allowed to change link or mode of"
                                  " a NIC that is connected to a network",
                                  errors.ECODE_INVAL)
+
+    if constants.INIC_ADDITIONAL in params:
+      self._PrepareNicAdditional(params, private, old_additional or [],
+                                 pnode_uuid)
 
     private.params = new_params
     private.filled = new_filled_params
@@ -1225,7 +1264,8 @@ class LUInstanceSetParams(LogicalUnit):
 
     def _PrepareNicMod(_, nic, params, private):
       self._PrepareNicModification(params, private, nic.ip, nic.network,
-                                   nic.nicparams, cluster, pnode_uuid)
+                                   nic.nicparams, cluster, pnode_uuid,
+                                   old_additional=nic.GetAdditional())
       return None
 
     def _PrepareNicRemove(_, params, __):
@@ -1233,6 +1273,8 @@ class LUInstanceSetParams(LogicalUnit):
       net = params.network
       if net is not None and ip is not None:
         self.cfg.ReleaseIp(net, ip, self.proc.GetECId())
+      for entry in params.GetAdditional():
+        self.cfg.ReleaseIp(entry["network"], entry["ip"], self.proc.GetECId())
 
     def _PrepareNicDetach(_, __, ___):
       raise errors.OpPrereqError("Detach operation is not supported for NICs",
@@ -2003,6 +2045,7 @@ class LUInstanceSetParams(LogicalUnit):
     #TODO: not private.filled?? can a nic have no nicparams??
     nicparams = private.filled
     nobj = objects.NIC(mac=mac, ip=ip, network=net_uuid, name=name,
+                       additional=private.additional or [],
                        nicparams=nicparams)
     nobj.uuid = self.cfg.GenerateUniqueID(self.proc.GetECId())
 
@@ -2037,6 +2080,12 @@ class LUInstanceSetParams(LogicalUnit):
     if new_net_uuid != nic.network:
       changes.append(("nic.network/%d" % idx, new_net))
       nic.network = new_net_uuid
+
+    if private.additional is not None:
+      nic.additional = private.additional
+      changes.append(("nic.additional/%d" % idx,
+                      "+".join("%s:%s" % (entry["network"], entry["ip"])
+                               for entry in nic.additional)))
 
     if private.filled:
       nic.nicparams = private.filled

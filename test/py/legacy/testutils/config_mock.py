@@ -315,7 +315,8 @@ class ConfigMock(config.ConfigWriter):
                     network6=None,
                     gateway=None,
                     gateway6=None,
-                    reserved_ranges=None):
+                    reserved_ranges=None,
+                    net_type=constants.NETWORK_TYPE_LAYER2_LAYER3):
     """Add a new L{objects.Network} to the cluster configuration
 
     See L{objects.Network} for parameter documentation.
@@ -348,7 +349,8 @@ class ConfigMock(config.ConfigWriter):
                           network6=network6,
                           gateway=gateway,
                           gateway6=gateway6,
-                          reserved_ranges=reserved_ranges)
+                          reserved_ranges=reserved_ranges,
+                          type=net_type)
     self.AddNetwork(net, None)
     return net
 
@@ -556,8 +558,13 @@ class ConfigMock(config.ConfigWriter):
                 ip=None,
                 network=None,
                 nicparams=None,
-                netinfo=None):
+                netinfo=None,
+                additional=None):
     """Create a new L{objecs.NIC} object
+
+    @type additional: list of tuples
+    @param additional: (network, address) tuples of the additional
+        addresses, the network given as L{objects.Network} or UUID
 
     @rtype: L{objects.NIC}
     @return: the newly create NIC object
@@ -576,12 +583,18 @@ class ConfigMock(config.ConfigWriter):
       network = network.uuid
     if nicparams is None:
       nicparams = {}
+    additional_dicts = []
+    for (add_net, address) in additional or []:
+      if isinstance(add_net, objects.Network):
+        add_net = add_net.uuid
+      additional_dicts.append({"network": add_net, "ip": address})
 
     return objects.NIC(uuid=uuid,
                        name=name,
                        mac=mac,
                        ip=ip,
                        network=network,
+                       additional=additional_dicts,
                        nicparams=nicparams,
                        netinfo=netinfo)
 

@@ -145,6 +145,39 @@ def test_downgrade_network_size():
   _AssertDowngradeFails(net)
 
 
+def test_upgrade_type_and_additional():
+  config_data = _Config(_OldNetwork(), [{"ip": "192.0.2.3"}])
+  upgrade = cfgupgrade.CfgUpgrade(None, None)
+  upgrade.config_data = config_data
+  upgrade.UpgradeNetworks()
+  upgrade.UpgradeNics()
+  assert not upgrade.errors
+  assert config_data["networks"]["net-uuid"]["type"] == \
+    constants.NETWORK_TYPE_LAYER2_LAYER3
+  assert config_data["instances"]["inst-uuid"]["nics"][0]["additional"] == []
+
+
+def test_downgrade_drops_type_and_additional():
+  net = _NewNetwork()
+  net["type"] = constants.NETWORK_TYPE_LAYER2_LAYER3
+  (config_data, errors) = _Downgrade(_Config(net, [{"ip": "192.0.2.3",
+                                                    "additional": []}]))
+  assert not errors
+  assert config_data["networks"]["net-uuid"] == _OldNetwork()
+  assert "additional" not in config_data["instances"]["inst-uuid"]["nics"][0]
+
+
+def test_downgrade_layer3():
+  net = _NewNetwork()
+  net["type"] = constants.NETWORK_TYPE_LAYER3
+  _AssertDowngradeFails(net)
+
+
+def test_downgrade_additional():
+  _AssertDowngradeFails(_NewNetwork(),
+                        [{"additional": [{"network": "l3", "ip": "fe80::2"}]}])
+
+
 def test_downgrade_no_ipv4():
   net = _NewNetwork()
   del net["network"]

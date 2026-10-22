@@ -262,6 +262,8 @@ def ConfigureNIC(cmd, instance, seq, nic, tap, extra_env=None):
     n = objects.Network.FromDict(nic.netinfo)
     env.update(n.HooksDict())
 
+  env.update(nic.GetAdditionalHooksDict())
+
   if nic.nicparams[constants.NIC_MODE] == constants.NIC_MODE_BRIDGED:
     env["BRIDGE"] = nic.nicparams[constants.NIC_LINK]
 
@@ -316,6 +318,8 @@ def DeConfigureNIC(cmd, instance, seq, nic, tap):
   if nic.network:
     n = objects.Network.FromDict(nic.netinfo)
     env.update(n.HooksDict())
+
+  env.update(nic.GetAdditionalHooksDict())
 
   if nic.nicparams[constants.NIC_MODE] == constants.NIC_MODE_BRIDGED:
     env["BRIDGE"] = nic.nicparams[constants.NIC_LINK]

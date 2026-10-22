@@ -2059,6 +2059,7 @@ python_tests_unit = \
 	test/py/unit/test_daemon.py \
 	test/py/unit/test_gnt_network.py \
 	test/py/unit/test_network.py \
+	test/py/unit/test_nic_additional.py \
 	test/py/unit/hypervisor/hv_kvm/test_monitor.py \
 	test/py/unit/hypervisor/hv_kvm/test_bus_manager.py \
 	test/py/unit/hypervisor/hv_kvm/test_instance_info.py \

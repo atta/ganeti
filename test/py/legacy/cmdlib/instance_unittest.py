@@ -363,6 +363,74 @@ class TestLUInstanceCreate(CmdlibTestCase):
     self.ExecOpCodeExpectOpPrereqError(
       op, "No netparams found for network .*.")
 
+  def _AddLayer3Network(self):
+    return self.cfg.AddNewNetwork(network="203.0.113.0/24",
+                                  network6="2001:db8::/64",
+                                  net_type=constants.NETWORK_TYPE_LAYER3)
+
+  def testAdditionalAddresses(self):
+    l3 = self._AddLayer3Network()
+    op = self.CopyOpCode(self.diskless_op,
+                         nics=[{
+                           constants.INIC_IP: constants.NIC_IP_POOL,
+                           constants.INIC_NETWORK: self.net.name,
+                           constants.INIC_ADDITIONAL:
+                             "%s:pool+%s:2001:db8::5" % (l3.name, l3.name),
+                         }])
+    self.ExecOpCode(op)
+
+    inst = self.cfg.GetInstanceInfoByName(self.diskless_op.instance_name)
+    self.assertEqual(inst.nics[0].additional,
+                     [{"network": l3.uuid, "ip": "203.0.113.2"},
+                      {"network": l3.uuid, "ip": "2001:db8::5"}])
+
+  def testAdditionalAddressFromLayer2Network(self):
+    op = self.CopyOpCode(self.diskless_op,
+                         nics=[{
+                           constants.INIC_ADDITIONAL: "%s:pool" % self.net.name,
+                         }])
+    self.ExecOpCodeExpectOpPrereqError(
+      op, "Additional addresses must be taken from networks of type")
+
+  def testLayer3PrimaryNetwork(self):
+    l3 = self._AddLayer3Network()
+    op = self.CopyOpCode(self.diskless_op,
+                         nics=[{
+                           constants.INIC_IP: constants.NIC_IP_POOL,
+                           constants.INIC_NETWORK: l3.name,
+                         }])
+    self.ExecOpCodeExpectOpPrereqError(op, "can't be the network of a NIC")
+
+  def testAdditionalAddressInvalid(self):
+    l3 = self._AddLayer3Network()
+    op = self.CopyOpCode(self.diskless_op,
+                         nics=[{
+                           constants.INIC_ADDITIONAL: "%s" % l3.name,
+                         }])
+    self.ExecOpCodeExpectOpPrereqError(op, "expected network:address")
+
+  def testAdditionalAddressUnconnectedGroup(self):
+    l3 = self._AddLayer3Network()
+    group = self.cfg.AddNewNodeGroup()
+    self.cfg.ConnectNetworkToGroup(l3, group, netparams={})
+    op = self.CopyOpCode(self.diskless_op,
+                         nics=[{
+                           constants.INIC_ADDITIONAL: "%s:pool" % l3.name,
+                         }])
+    self.ExecOpCodeExpectOpPrereqError(
+      op, "is not connected to the node group")
+
+  def testAdditionalAddressInUse(self):
+    l3 = self._AddLayer3Network()
+    self.cfg.AddNewInstance(nics=[
+      self.cfg.CreateNic(additional=[(l3, "2001:db8::5")])])
+    op = self.CopyOpCode(self.diskless_op,
+                         nics=[{
+                           constants.INIC_ADDITIONAL: "%s:2001:db8::5" %
+                                                      l3.name,
+                         }])
+    self.ExecOpCodeExpectOpPrereqError(op, "already in use")
+
   def testIpNotInNetwork(self):
     op = self.CopyOpCode(self.diskless_op,
                          nics=[{
@@ -2455,6 +2523,57 @@ class TestLUInstanceSetParams(CmdlibTestCase):
     self.ExecOpCodeExpectOpPrereqError(
       op, "Not allowed to change link or mode of a NIC that is connected"
           " to a network")
+
+  def testModifyNicAdditional(self):
+    l3 = self.cfg.AddNewNetwork(network="203.0.113.0/24",
+                                network6="2001:db8::/64",
+                                net_type=constants.NETWORK_TYPE_LAYER3)
+    op = self.CopyOpCode(self.op,
+                         nics=[(constants.DDM_MODIFY, 0, {
+                           constants.INIC_ADDITIONAL:
+                             "%s:2001:db8::5" % l3.name,
+                           })])
+    self.ExecOpCode(op)
+    self.assertEqual(self.inst.nics[0].additional,
+                     [{"network": l3.uuid, "ip": "2001:db8::5"}])
+
+    op = self.CopyOpCode(self.op,
+                         nics=[(constants.DDM_MODIFY, 0, {
+                           constants.INIC_ADDITIONAL:
+                             "%s:2001:db8::5+%s:pool" % (l3.name, l3.name),
+                           })])
+    self.ExecOpCode(op)
+    self.assertEqual(self.inst.nics[0].additional,
+                     [{"network": l3.uuid, "ip": "2001:db8::5"},
+                      {"network": l3.uuid, "ip": "203.0.113.2"}])
+
+    op = self.CopyOpCode(self.op,
+                         nics=[(constants.DDM_MODIFY, 0, {
+                           constants.INIC_ADDITIONAL: "",
+                           })])
+    self.ExecOpCode(op)
+    self.assertEqual(self.inst.nics[0].additional, [])
+
+  def testAddNicWithAdditional(self):
+    l3 = self.cfg.AddNewNetwork(network="203.0.113.0/24",
+                                net_type=constants.NETWORK_TYPE_LAYER3)
+    op = self.CopyOpCode(self.op,
+                         nics=[(constants.DDM_ADD, -1, {
+                           constants.INIC_ADDITIONAL: "%s:pool" % l3.name,
+                           })])
+    self.ExecOpCode(op)
+    self.assertEqual(self.inst.nics[-1].additional,
+                     [{"network": l3.uuid, "ip": "203.0.113.2"}])
+
+  def testModifyNicSetLayer3Net(self):
+    l3 = self.cfg.AddNewNetwork(network="203.0.113.0/24",
+                                net_type=constants.NETWORK_TYPE_LAYER3)
+    self.cfg.ConnectNetworkToGroup(l3, self.group, netparams={})
+    op = self.CopyOpCode(self.op,
+                         nics=[(constants.DDM_MODIFY, 0, {
+                           constants.INIC_NETWORK: l3.name,
+                           })])
+    self.ExecOpCodeExpectOpPrereqError(op, "can't be the network of a NIC")
 
   def testModifyNicSetNetAndIp(self):
     net = self.cfg.AddNewNetwork(mac_prefix="be", network="123.123.123.0/24")
