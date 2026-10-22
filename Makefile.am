@@ -1139,6 +1139,7 @@ HS_LIB_SRCS = \
 	src/Ganeti/Objects/BitArray.hs \
 	src/Ganeti/Objects/Disk.hs \
 	src/Ganeti/Objects/Instance.hs \
+	src/Ganeti/Objects/IpAddress.hs \
 	src/Ganeti/Objects/Lens.hs \
 	src/Ganeti/Objects/Nic.hs \
 	src/Ganeti/OpCodes.hs \
@@ -1280,6 +1281,7 @@ HS_TEST_SRCS = \
 	test/hs/Test/Ganeti/PyValue.hs \
 	test/hs/Test/Ganeti/Objects.hs \
 	test/hs/Test/Ganeti/Objects/BitArray.hs \
+	test/hs/Test/Ganeti/Objects/IpAddress.hs \
 	test/hs/Test/Ganeti/OpCodes.hs \
 	test/hs/Test/Ganeti/Query/Aliases.hs \
 	test/hs/Test/Ganeti/Query/Filter.hs \

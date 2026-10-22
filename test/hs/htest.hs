@@ -74,6 +74,7 @@ import Test.Ganeti.Luxi
 import Test.Ganeti.Network
 import Test.Ganeti.Objects
 import Test.Ganeti.Objects.BitArray
+import Test.Ganeti.Objects.IpAddress
 import Test.Ganeti.OpCodes
 import Test.Ganeti.PyValue
 import Test.Ganeti.Query.Aliases
@@ -152,6 +153,7 @@ allTests =
   , testNetwork
   , testObjects
   , testObjects_BitArray
+  , testObjects_IpAddress
   , testOpCodes
   , testPyValue
   , testQuery_Aliases

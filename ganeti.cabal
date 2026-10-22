@@ -159,6 +159,7 @@ Library
     Ganeti.Objects.BitArray
     Ganeti.Objects.Disk
     Ganeti.Objects.Instance
+    Ganeti.Objects.IpAddress
     Ganeti.Objects.Lens
     Ganeti.Objects.Nic
     Ganeti.OpCodes
@@ -438,6 +439,7 @@ Executable htest
     Test.Ganeti.Network
     Test.Ganeti.Objects
     Test.Ganeti.Objects.BitArray
+    Test.Ganeti.Objects.IpAddress
     Test.Ganeti.OpCodes
     Test.Ganeti.PartialParams
     Test.Ganeti.PyValue
