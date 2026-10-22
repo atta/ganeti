@@ -61,7 +61,7 @@ networkFields =
   [ (FieldDefinition "name" "Network" QFTText "Name",
      FieldSimple (rsNormal . networkName), QffNormal)
   , (FieldDefinition "network" "Subnet" QFTText "IPv4 subnet",
-     FieldSimple (rsNormal . networkNetwork), QffNormal)
+     FieldSimple (rsMaybeUnavail . networkNetwork), QffNormal)
   , (FieldDefinition "gateway" "Gateway" QFTOther "IPv4 gateway",
      FieldSimple (rsMaybeUnavail . networkGateway), QffNormal)
   , (FieldDefinition "network6" "IPv6Subnet" QFTOther "IPv6 subnet",
@@ -168,9 +168,10 @@ getNetworkUuid cfg name =
 --
 -- This doesn't use the netmask for validation of the length, instead
 -- simply iterating over the reservations.
-getReservations :: Ip4Network -> Maybe AddressPool -> [Ip4Address]
+getReservations :: Maybe Ip4Network -> Maybe AddressPool -> [Ip4Address]
+getReservations Nothing _ = []
 getReservations _ Nothing = []
-getReservations net (Just pool) =
+getReservations (Just net) (Just pool) =
   map snd . filter fst
   $ zip (BA.toList . apReservations $ pool)
         (iterate nextIp4Address $ ip4BaseAddr net)

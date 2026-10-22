@@ -389,25 +389,29 @@ instance Arbitrary SshKeyType where
 
 -- | Generates a network instance with minimum netmasks of /24. Generating
 -- bigger networks slows down the tests, because long bit strings are generated
--- for the reservations.
+-- for the reservations. The IPv4 subnet is optional; networks without one
+-- have no reservations.
 genValidNetwork :: Gen Objects.Network
 genValidNetwork = do
   -- generate netmask for the IPv4 network
-  netmask <- fromIntegral <$> choose (24::Int, 30)
+  netmask <- fromIntegral <$> choose (24::Int, 32)
   let hostLen = 32-netmask
   name <- genName >>= mkNonEmpty
   mac_prefix <- genMaybe genName
-  net <- Objects.ip4AddressFromNumber . (* 2^hostLen) . fromIntegral <$>
-    choose (1::Int, 2^netmask-1)
+  net <- genMaybe $ (`mkIp4Network` netmask) . Objects.ip4AddressFromNumber
+           . (* 2^hostLen) . fromIntegral <$> choose (1::Int, 2^netmask-1)
   net6 <- genMaybe genIp6Net
   gateway <- genMaybe arbitrary
   gateway6 <- genMaybe genIp6Addr
-  res <- liftM Just (genBitString $ netmask2NumHosts netmask)
-  ext_res <- liftM Just (genBitString $ netmask2NumHosts netmask)
+  let genPool = maybe (return Nothing)
+                  (const . liftM Just . genBitString $ netmask2NumHosts netmask)
+                  net
+  res <- genPool
+  ext_res <- genPool
   uuid <- arbitrary
   ctime <- arbitrary
   mtime <- arbitrary
-  let n = Network name mac_prefix (mkIp4Network net netmask) net6 gateway
+  let n = Network name mac_prefix net net6 gateway
           gateway6 res ext_res uuid ctime mtime 0 emptyTagSet
   return n
 

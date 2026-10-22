@@ -115,8 +115,10 @@ class LUNetworkAdd(LogicalUnit):
     self.add_locks[locking.LEVEL_NETWORK] = self.network_uuid
 
   def CheckPrereq(self):
-    if self.op.network is None:
-      raise errors.OpPrereqError("Network must be given",
+    if self.op.network is None and (self.op.gateway or
+                                    self.op.add_reserved_ips):
+      raise errors.OpPrereqError("A gateway or reserved IP addresses require"
+                                 " an IPv4 subnet (--network)",
                                  errors.ECODE_INVAL)
 
     try:
@@ -374,7 +376,13 @@ class LUNetworkSetParams(LogicalUnit):
         self.gateway = None
       else:
         self.gateway = self.op.gateway
-        if self.pool.IsReserved(self.gateway):
+        try:
+          self.pool.CheckGateway(self.gateway)
+        except errors.AddressPoolError as err:
+          raise errors.OpPrereqError("Invalid gateway: %s" % err,
+                                     errors.ECODE_INVAL)
+        if (self.pool.Contains(self.gateway) and
+            self.pool.IsReserved(self.gateway)):
           raise errors.OpPrereqError("Gateway IP address '%s' is already"
                                      " reserved" % self.gateway,
                                      errors.ECODE_STATE)
@@ -397,6 +405,16 @@ class LUNetworkSetParams(LogicalUnit):
         self.network6 = None
       else:
         self.network6 = self.op.network6
+
+    if self.op.gateway6 or self.op.network6:
+      new_net = self.network.Copy()
+      new_net.network6 = self.network6
+      new_net.gateway6 = self.gateway6
+      try:
+        network.AddressPool(new_net).CheckGateway6()
+      except (errors.AddressPoolError, ValueError) as err:
+        raise errors.OpPrereqError("Invalid IPv6 parameters: %s" % err,
+                                   errors.ECODE_INVAL)
 
   def BuildHooksEnv(self):
     """Build hooks env.
@@ -430,9 +448,10 @@ class LUNetworkSetParams(LogicalUnit):
       if self.gateway == self.network.gateway:
         self.LogWarning("Gateway is already %s", self.gateway)
       else:
-        if self.gateway:
+        # an off-network gateway (only allowed for /32) is not reserved
+        if self.pool.Contains(self.gateway):
           self.pool.Reserve(self.gateway, external=True)
-        if self.network.gateway:
+        if self.pool.Contains(self.network.gateway):
           self.pool.Release(self.network.gateway, external=True)
         self.network.gateway = self.gateway
 

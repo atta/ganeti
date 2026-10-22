@@ -5621,14 +5621,14 @@ zeroingTimeoutPerMib = 1.0 / (100.0 / 5.0)
 
 -- The minimum size of a network.
 ipv4NetworkMinSize :: Int
-ipv4NetworkMinSize = 30
+ipv4NetworkMinSize = 32
 
 -- The maximum size of a network.
 --
 -- FIXME: This limit is for performance reasons. Remove when refactoring
 -- for performance tuning was successful.
 ipv4NetworkMaxSize :: Int
-ipv4NetworkMaxSize = 30
+ipv4NetworkMaxSize = 16
 
 -- * Data Collectors
 

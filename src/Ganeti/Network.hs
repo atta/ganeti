@@ -66,6 +66,7 @@ import Ganeti.Lens
 import Ganeti.Objects
 import Ganeti.Objects.Lens
 import qualified Ganeti.Objects.BitArray as BA
+import Ganeti.Types (fromNonEmpty)
 
 ip4BaseAddr :: Ip4Network -> Ip4Address
 ip4BaseAddr net =
@@ -94,21 +95,32 @@ poolLens PoolExt = networkExtReservationsL
 poolArrayLens :: PoolPart -> Lens' Network (Maybe BA.BitArray)
 poolArrayLens part = poolLens part . mapping addressPoolIso
 
+-- | The number of addresses in the IPv4 subnet of a network, 0 if the
+-- network has no IPv4 subnet.
 netIpv4NumHosts :: Network -> Integer
-netIpv4NumHosts = ipv4NumHosts . ip4netMask . networkNetwork
+netIpv4NumHosts = maybe 0 (ipv4NumHosts . ip4netMask) . networkNetwork
+
+-- | Returns the IPv4 subnet of a network.
+-- Fails if the network has no IPv4 subnet.
+netIpv4Subnet :: (MonadError e m, Error e) => Network -> m Ip4Network
+netIpv4Subnet net =
+  maybe (failError $ "Network '" ++ fromNonEmpty (networkName net)
+                     ++ "' has no IPv4 subnet")
+        return $ networkNetwork net
 
 -- | Creates a new bit array pool of the appropriate size
 newPoolArray :: (MonadError e m, Error e) => Network -> m BA.BitArray
 newPoolArray net = do
+  _ <- netIpv4Subnet net
   let numhosts = netIpv4NumHosts net
   when (numhosts > ipv4NetworkMaxNumHosts) . failError $
     "A big network with " ++ show numhosts ++ " host(s) is currently"
     ++ " not supported, please specify at most a /"
-    ++ show ipv4NetworkMaxNumHosts ++ " network"
+    ++ show C.ipv4NetworkMaxSize ++ " network"
   when (numhosts < ipv4NetworkMinNumHosts) . failError $
     "A network with only " ++ show numhosts ++ " host(s) is too small,"
     ++ " please specify at least a /"
-    ++ show ipv4NetworkMinNumHosts ++ " network"
+    ++ show C.ipv4NetworkMinSize ++ " network"
   return $ BA.zeroes (fromInteger numhosts)
 
 -- | Creates a new bit array pool of the appropriate size
@@ -182,8 +194,8 @@ getMap = maybe "" (BA.asString '.' 'X') . allReservations
 -- Fails if the address isn't in the network range.
 addrIndex :: (MonadError e m, Error e) => Ip4Address -> Network -> m Int
 addrIndex addr net = do
-  let n = networkNetwork net
-      i = on (-) ip4AddressToNumber addr (ip4BaseAddr n)
+  n <- netIpv4Subnet net
+  let i = on (-) ip4AddressToNumber addr (ip4BaseAddr n)
   when ((i < 0) || (i >= ipv4NumHosts (ip4netMask n))) . failError
     $ "Address '" ++ show addr ++ "' not in the network '" ++ show net ++ "'"
   return $ fromInteger i
@@ -191,14 +203,13 @@ addrIndex addr net = do
 -- | Returns an address of a given index wrt a network.
 -- Fails if the index isn't in the network range.
 addrAt :: (MonadError e m, Error e) => Int -> Network -> m Ip4Address
-addrAt i net | (i' < 0) || (i' >= ipv4NumHosts (ip4netMask n)) =
-    failError $ "Requested index " ++ show i
-                ++ " outside the range of network '" ++ show net ++ "'"
-             | otherwise =
-    return $ ip4AddressFromNumber (ip4AddressToNumber (ip4BaseAddr n) + i')
-  where
-    n = networkNetwork net
-    i' = toInteger i
+addrAt i net = do
+  n <- netIpv4Subnet net
+  let i' = toInteger i
+  when ((i' < 0) || (i' >= ipv4NumHosts (ip4netMask n))) . failError
+    $ "Requested index " ++ show i
+      ++ " outside the range of network '" ++ show net ++ "'"
+  return $ ip4AddressFromNumber (ip4AddressToNumber (ip4BaseAddr n) + i')
 
 -- | Checks if a given address is reserved.
 -- Fails if the address isn't in the network range.

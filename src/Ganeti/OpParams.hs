@@ -1819,8 +1819,8 @@ pNetworkName =
 pNetworkAddress4 :: Field
 pNetworkAddress4 =
   withDoc "Network address (IPv4 subnet)" .
-  renameField "NetworkAddress4" $
-  simpleField "network" [t| IPv4Network |]
+  renameField "NetworkAddress4" .
+  optionalField $ simpleField "network" [t| IPv4Network |]
 
 pNetworkGateway4 :: Field
 pNetworkGateway4 =

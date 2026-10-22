@@ -2063,8 +2063,8 @@ class GanetiRapiClient(object): # pylint: disable=R0904
                              "/%s/networks/%s" % (GANETI_RAPI_VERSION, network),
                              query, None)
 
-  def CreateNetwork(self, network_name, network, gateway=None, network6=None,
-                    gateway6=None, mac_prefix=None,
+  def CreateNetwork(self, network_name, network=None, gateway=None,
+                    network6=None, gateway6=None, mac_prefix=None,
                     add_reserved_ips=None, tags=None, dry_run=False,
                     reason=None):
     """Creates a new network.

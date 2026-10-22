@@ -36,6 +36,7 @@ import ipaddress
 
 from ganeti.utils.bitarray_compat import bitarray
 
+from ganeti import constants
 from ganeti import errors
 
 
@@ -46,12 +47,30 @@ def _ComputeIpv4NumHosts(network_size):
   return 2 ** (32 - network_size)
 
 
-IPV4_NETWORK_MIN_SIZE = 30
+IPV4_NETWORK_MIN_SIZE = constants.IPV4_NETWORK_MIN_SIZE
 # FIXME: This limit is for performance reasons. Remove when refactoring
 # for performance tuning was successful.
-IPV4_NETWORK_MAX_SIZE = 16
+IPV4_NETWORK_MAX_SIZE = constants.IPV4_NETWORK_MAX_SIZE
 IPV4_NETWORK_MIN_NUM_HOSTS = _ComputeIpv4NumHosts(IPV4_NETWORK_MIN_SIZE)
 IPV4_NETWORK_MAX_NUM_HOSTS = _ComputeIpv4NumHosts(IPV4_NETWORK_MAX_SIZE)
+
+
+def GetSystemReservations(net):
+  """Returns the addresses of a network that are implicitly reserved.
+
+  These are the network and broadcast addresses for IPv4 and the
+  subnet-router anycast address for IPv6. Point-to-point (/31, /127) and
+  single address (/32, /128) networks have no such addresses.
+
+  @type net: C{ipaddress.IPv4Network} or C{ipaddress.IPv6Network}
+  @rtype: list
+
+  """
+  if net.version == 4 and net.prefixlen <= 30:
+    return [net.network_address, net.broadcast_address]
+  if net.version == 6 and net.prefixlen <= 126:
+    return [net.network_address]
+  return []
 
 
 class AddressPool(object):
@@ -78,20 +97,25 @@ class AddressPool(object):
 
     self.net = network
 
-    self.network = ipaddress.ip_network(self.net.network)
-    if self.network.num_addresses > IPV4_NETWORK_MAX_NUM_HOSTS:
-      raise errors.AddressPoolError("A big network with %s host(s) is currently"
-                                    " not supported. please specify at most a"
-                                    " /%s network" %
-                                    (str(self.network.num_addresses),
-                                     IPV4_NETWORK_MAX_SIZE))
+    if self.net.network:
+      try:
+        self.network = ipaddress.IPv4Network(self.net.network)
+      except ValueError as err:
+        raise errors.AddressPoolError("Invalid IPv4 subnet '%s': %s" %
+                                      (self.net.network, err))
+      if self.network.num_addresses > IPV4_NETWORK_MAX_NUM_HOSTS:
+        raise errors.AddressPoolError("A big network with %s host(s) is"
+                                      " currently not supported. please"
+                                      " specify at most a /%s network" %
+                                      (str(self.network.num_addresses),
+                                       IPV4_NETWORK_MAX_SIZE))
 
-    if self.network.num_addresses < IPV4_NETWORK_MIN_NUM_HOSTS:
-      raise errors.AddressPoolError("A network with only %s host(s) is too"
-                                    " small, please specify at least a /%s"
-                                    " network" %
-                                    (str(self.network.num_addresses),
-                                     IPV4_NETWORK_MIN_SIZE))
+      if self.network.num_addresses < IPV4_NETWORK_MIN_NUM_HOSTS:
+        raise errors.AddressPoolError("A network with only %s host(s) is too"
+                                      " small, please specify at least a /%s"
+                                      " network" %
+                                      (str(self.network.num_addresses),
+                                       IPV4_NETWORK_MIN_SIZE))
     if self.net.gateway:
       self.gateway = ipaddress.ip_address(self.net.gateway)
 
@@ -103,28 +127,54 @@ class AddressPool(object):
     if self.net.reservations:
       self.reservations = bitarray(self.net.reservations)
     else:
-      self.reservations = bitarray(self.network.num_addresses)
+      self.reservations = bitarray(self._GetSize())
       # pylint: disable=E1103
       self.reservations.setall(False)
 
     if self.net.ext_reservations:
       self.ext_reservations = bitarray(self.net.ext_reservations)
     else:
-      self.ext_reservations = bitarray(self.network.num_addresses)
+      self.ext_reservations = bitarray(self._GetSize())
       # pylint: disable=E1103
       self.ext_reservations.setall(False)
 
-    assert len(self.reservations) == self.network.num_addresses
-    assert len(self.ext_reservations) == self.network.num_addresses
+    assert len(self.reservations) == self._GetSize()
+    assert len(self.ext_reservations) == self._GetSize()
 
   def Contains(self, address):
-    if address is None:
+    if address is None or self.network is None:
       return False
     addr = ipaddress.ip_address(address)
 
     return addr in self.network
 
+  def CheckGateway(self, address):
+    """Checks whether an address can be used as the IPv4 gateway.
+
+    The gateway must be inside the network, except for /32 networks which
+    have no room for it; their gateway may be any on-link IPv4 address.
+
+    @raise errors.AddressPoolError: if the address can't be the gateway
+
+    """
+    if self.network is None:
+      raise errors.AddressPoolError("Network has no IPv4 subnet, an IPv4"
+                                    " gateway can't be set")
+
+    addr = ipaddress.ip_address(address)
+    if addr.version != 4:
+      raise errors.AddressPoolError("Gateway %s is not an IPv4 address" %
+                                    addr)
+
+    if (addr not in self.network and
+        self.network.prefixlen != self.network.max_prefixlen):
+      raise errors.AddressPoolError("%s does not contain gateway %s" %
+                                    (self.network, addr))
+
   def _GetAddrIndex(self, address):
+    if self.network is None:
+      raise errors.AddressPoolError("Network has no IPv4 subnet")
+
     addr = ipaddress.ip_address(address)
 
     if not addr in self.network:
@@ -137,6 +187,11 @@ class AddressPool(object):
     """Write address pools back to the network object.
 
     """
+    if self.network is None:
+      self.net.ext_reservations = None
+      self.net.reservations = None
+      return
+
     # pylint: disable=E1103
     self.net.ext_reservations = self.ext_reservations.to01()
     self.net.reservations = self.reservations.to01()
@@ -150,7 +205,9 @@ class AddressPool(object):
     self.Update()
 
   def _GetSize(self):
-    return 2 ** (32 - self.network.prefixlen)
+    if self.network is None:
+      return 0
+    return self.network.num_addresses
 
   @property
   def all_reservations(self):
@@ -159,15 +216,35 @@ class AddressPool(object):
     """
     return (self.reservations | self.ext_reservations)
 
+  def CheckGateway6(self):
+    """Checks whether the IPv6 gateway fits the IPv6 prefix.
+
+    The gateway must be inside the prefix or a link-local address, except for
+    /128 networks which have no room for it; their gateway may be any on-link
+    IPv6 address. Without an IPv6 prefix there is nothing to check against.
+
+    @raise errors.AddressPoolError: if the address can't be the gateway
+
+    """
+    if self.network6 is None or self.gateway6 is None:
+      return
+
+    if not (self.gateway6 in self.network6 or
+            self.gateway6.is_link_local or
+            self.network6.prefixlen == self.network6.max_prefixlen):
+      raise errors.AddressPoolError("%s does not contain gateway %s" %
+                                    (self.network6, self.gateway6))
+
   def Validate(self):
     assert len(self.reservations) == self._GetSize()
     assert len(self.ext_reservations) == self._GetSize()
 
     if self.gateway is not None:
-      assert self.gateway in self.network
+      assert self.network is not None
+      assert (self.gateway in self.network or
+              self.network.prefixlen == self.network.max_prefixlen)
 
-    if self.network6 and self.gateway6:
-      assert self.gateway6 in self.network6 or self.gateway6.is_link_local
+    self.CheckGateway6()
 
   def IsFull(self):
     """Check whether the network is full.
@@ -265,14 +342,18 @@ class AddressPool(object):
   def InitializeNetwork(cls, net):
     """Initialize an L{objects.Network} object.
 
-    Reserve the network, broadcast and gateway IP addresses.
+    Reserve the system reservations (see L{GetSystemReservations}) and
+    the gateway, if it is inside the network.
 
     """
     obj = cls(net)
     obj.Update()
-    for ip in [obj.network[0], obj.network[-1]]:
-      obj.Reserve(ip, external=True)
+    if obj.network is not None:
+      for ip in GetSystemReservations(obj.network):
+        obj.Reserve(ip, external=True)
     if obj.net.gateway is not None:
-      obj.Reserve(obj.net.gateway, external=True)
+      obj.CheckGateway(obj.net.gateway)
+      if obj.Contains(obj.net.gateway):
+        obj.Reserve(obj.net.gateway, external=True)
     obj.Validate()
     return obj

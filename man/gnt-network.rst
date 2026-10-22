@@ -34,7 +34,7 @@ ADD
 ~~~
 
 | **add**
-| --network=*network*
+| [\--network=*network*]
 | [\--gateway=*gateway*]
 | [\--add-reserved-ips=*reserved-ips*]
 | [\--network6=*network6*]
@@ -46,13 +46,19 @@ ADD
 
 Creates a new network with the given name. The network will be unused
 initially. To connect it to a node group, use ``gnt-network connect``.
-``--network`` option is mandatory. All other are optional.
+All options are optional.
 
-The ``--network`` option allows you to specify the network in a CIDR
-notation.
+The ``--network`` option allows you to specify the IPv4 network in a
+CIDR notation. Networks from /16 to /32 are supported. The network and
+broadcast addresses are reserved, except for /31 (point-to-point, RFC
+3021) and /32 networks, which have no such addresses. Without
+``--network`` the network has no IPv4 address pool, and ``--gateway``
+and ``--add-reserved-ips`` can't be used.
 
 The ``--gateway`` option allows you to specify the default gateway for
-this network.
+this network. The gateway must be inside the network, except for /32
+networks, which have no room for it; their gateway can be any on-link
+address (e.g. ``169.254.0.1``) and isn't reserved.
 
 IPv6 semantics can be assigned to the network via the ``--network6`` and
 ``--gateway6`` options. IP pool is meaningless for IPV6 so those two

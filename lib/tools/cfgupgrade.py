@@ -1031,6 +1031,23 @@ class CfgUpgrade(object):
          ", ".join(sorted(firmware_disk_owners)) or "none",
          ", ".join(orphan_firmware_uuids) or "none"))
 
+  @OrFail("Checking network sizes")
+  def DowngradeNetworks(self):
+    """Check that all networks can be handled by the previous version.
+
+    Older versions require an IPv4 subnet of size /16 to /30.
+
+    """
+    networks = self.config_data.get("networks", {})
+    for net in networks.values():
+      subnet = net.get("network", None)
+      if subnet is None:
+        raise Error("Network '%s' has no IPv4 subnet" % net["name"])
+      prefixlen = int(subnet.split("/")[1])
+      if not 16 <= prefixlen <= 30:
+        raise Error("Network '%s' has an IPv4 subnet of size /%d, only /16"
+                    " to /30 are supported" % (net["name"], prefixlen))
+
   def DowngradeAll(self):
     self.config_data["version"] = version.BuildVersion(DOWNGRADE_MAJOR,
                                                        DOWNGRADE_MINOR, 0)
@@ -1040,6 +1057,7 @@ class CfgUpgrade(object):
     self.DowngradeIothreadSettings()
     self.DowngradeSerialConsoleVariant()
     self.DowngradeBootType()
+    self.DowngradeNetworks()
     return not self.errors
 
   def _ComposePaths(self):

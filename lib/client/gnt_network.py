@@ -40,7 +40,6 @@ from ganeti.cli import *
 from ganeti import constants
 from ganeti import opcodes
 from ganeti import utils
-from ganeti import errors
 from ganeti import objects
 
 
@@ -69,10 +68,6 @@ def AddNetwork(opts, args):
 
   """
   (network_name, ) = args
-
-  if opts.network is None:
-    raise errors.OpPrereqError("The --network option must be given",
-                               errors.ECODE_INVAL)
 
   if opts.tags is not None:
     tags = opts.tags.split(",")
@@ -237,17 +232,18 @@ def ShowNetworkConfig(_, args):
     ToStdout("  IPv6 Subnet: %s", network6)
     ToStdout("  IPv6 Gateway: %s", gateway6)
     ToStdout("  Mac Prefix: %s", mac_prefix)
-    ToStdout("  Size: %d", size)
-    ToStdout("  Free: %d (%.2f%%)", free_count,
-             100 * float(free_count) / float(size))
-    ToStdout("  Usage map:")
-    lenmapping = len(mapping)
-    idx = 0
-    while idx < lenmapping:
-      line = mapping[idx: idx + 64]
-      ToStdout("     %s %s %d", str(idx).rjust(4), line.ljust(64), idx + 63)
-      idx += 64
-    ToStdout("         (X) used    (.) free")
+    if network:
+      ToStdout("  Size: %d", size)
+      ToStdout("  Free: %d (%.2f%%)", free_count,
+               100 * float(free_count) / float(size))
+      ToStdout("  Usage map:")
+      lenmapping = len(mapping)
+      idx = 0
+      while idx < lenmapping:
+        line = mapping[idx: idx + 64]
+        ToStdout("     %s %s %d", str(idx).rjust(4), line.ljust(64), idx + 63)
+        idx += 64
+      ToStdout("         (X) used    (.) free")
 
     if ext_res:
       ToStdout("  externally reserved IPs:")
