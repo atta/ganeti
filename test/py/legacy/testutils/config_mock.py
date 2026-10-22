@@ -843,10 +843,13 @@ class ConfigMock(config.ConfigWriter):
       if not pool.Contains(address):
         raise errors.ReservationError("IP address not in network")
       isused = pool.IsUsed(address)
-      isextreserved = (pool.IsSystemReserved(address) or
-                       pool.GetReservationKind(address) is not None)
+      kind = pool.GetReservationKind(address)
+      isextreserved = pool.IsSystemReserved(address) or kind is not None
     except errors.AddressPoolError:
       raise errors.ReservationError("Invalid IP address")
+    # shared addresses may be used by several NICs, see WConfd
+    if kind == constants.RESERVATION_SHARED:
+      return None
     if isused:
       raise errors.ReservationError("IP address already in use")
     if check and isextreserved:

@@ -307,12 +307,13 @@ def ShowNetworkConfig(opts, args):
                                     "free_count", "reserved_count",
                                     "map", "map6", "group_list", "inst_list",
                                     "external_reservations",
+                                    "shared_reservations",
                                     "serial_no", "uuid"],
                             names=args, use_locking=False)
 
   for (name, net_type, subnet, gateway, subnet6, gateway6,
        mac_prefix, free_count, reserved_count,
-       mapping, mapping6, group_list, instances, ext_res, serial,
+       mapping, mapping6, group_list, instances, ext_res, shared_res, serial,
        uuid) in result:
     size = free_count + reserved_count
     addresses = _GetNetworkAddresses(cl, uuid, name, instances)
@@ -332,7 +333,8 @@ def ShowNetworkConfig(opts, args):
                100 * float(free_count) / float(size))
 
     # only used for the maps the master doesn't provide
-    ranges = _ParseReservations(ext_res, constants.RESERVATION_EXTERN)
+    ranges = (_ParseReservations(ext_res, constants.RESERVATION_EXTERN) +
+              _ParseReservations(shared_res, constants.RESERVATION_SHARED))
     pool = network.AddressPool(
       objects.Network(name=name, network=subnet, gateway=gateway,
                       network6=subnet6, gateway6=gateway6,
@@ -346,6 +348,11 @@ def ShowNetworkConfig(opts, args):
     if ext_res:
       ToStdout("  externally reserved IPs:")
       for line in textwrap.wrap(ext_res, width=64):
+        ToStdout("    %s" % line)
+
+    if shared_res:
+      ToStdout("  shared IPs:")
+      for line in textwrap.wrap(shared_res, width=64):
         ToStdout("    %s" % line)
 
     if group_list:

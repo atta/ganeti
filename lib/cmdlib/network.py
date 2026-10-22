@@ -235,12 +235,13 @@ class LUNetworkAdd(LogicalUnit):
                         master_ip, err)
 
     if self.op.add_reserved_ips:
-      for ip in self.op.add_reserved_ips:
+      for value in self.op.add_reserved_ips:
         try:
-          pool.Reserve(ip)
+          (ip, kind) = network.ParseReservedIp(value)
+          pool.Reserve(ip, kind=kind)
         except errors.AddressPoolError as err:
           raise errors.OpExecError("Cannot reserve IP address '%s': %s" %
-                                   (ip, err))
+                                   (value, err))
 
     if self.op.tags:
       for tag in self.op.tags:
@@ -535,11 +536,12 @@ class LUNetworkSetParams(LogicalUnit):
     pool = network.AddressPool(self.network, used=self.used)
 
     if self.op.add_reserved_ips:
-      for ip in self.op.add_reserved_ips:
+      for value in self.op.add_reserved_ips:
         try:
-          pool.Reserve(ip)
+          (ip, kind) = network.ParseReservedIp(value)
+          pool.Reserve(ip, kind=kind)
         except errors.AddressPoolError as err:
-          self.LogWarning("Cannot reserve IP address %s: %s", ip, err)
+          self.LogWarning("Cannot reserve IP address %s: %s", value, err)
 
     if self.op.remove_reserved_ips:
       for ip in self.op.remove_reserved_ips:

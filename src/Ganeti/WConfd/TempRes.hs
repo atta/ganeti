@@ -98,6 +98,7 @@ import qualified Ganeti.Network as N
 import Ganeti.Locking.Locks (ClientId)
 import Ganeti.Objects
 import Ganeti.THH
+import Ganeti.Types (ReservationKind(..))
 import Ganeti.Utils
 import Ganeti.Utils.Monad
 import Ganeti.Utils.Random
@@ -427,6 +428,10 @@ usedIPAddrs netuuid =
   S.map ipResAddr . S.filter ((== netuuid) . ipResNetwork)
 
 -- | Reserve a given IP address for use by an instance.
+--
+-- Addresses reserved as shared may be used by any number of NICs. They are
+-- not recorded as temporary reservations, so that several NICs, also of the
+-- same job, can be given the same address.
 reserveIp
   :: (MonadError GanetiException m, MonadState TempResState m, Functor m)
   => ClientId -> NetworkUUID -> IpAddress
@@ -436,13 +441,15 @@ reserveIp jobId netuuid addr checkExt cd = toResError $ do
     net <- lookupNetwork cd netuuid
     unless (N.inNetwork net addr) . resError $
       "IP address " ++ show addr ++ " not in network"
-    when (addr `S.member` N.usedAddresses cd (UTF8.toString netuuid))
-      . resError $ "IP address already in use"
-    when (checkExt && (addr `S.member` N.systemReservations net
-                       || isJust (N.reservationKind net addr)))
-      . resError $ "IP is externally reserved"
-    let action = IPRes IPReserve netuuid addr
-    modifyM $ traverseOf trsIPv4sL (reserve jobId action)
+    let kind = N.reservationKind net addr
+    unless (kind == Just ReservationShared) $ do
+      when (addr `S.member` N.usedAddresses cd (UTF8.toString netuuid))
+        . resError $ "IP address already in use"
+      when (checkExt && (addr `S.member` N.systemReservations net
+                         || isJust kind))
+        . resError $ "IP is externally reserved"
+      let action = IPRes IPReserve netuuid addr
+      modifyM $ traverseOf trsIPv4sL (reserve jobId action)
 
 -- | Give a specific IP address back to an IP pool.
 --

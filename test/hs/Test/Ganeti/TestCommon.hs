@@ -73,6 +73,7 @@ module Test.Ganeti.TestCommon
   , genAndRestArguments
   , genIPv4Address
   , genIPAddressRange
+  , genReservedIP
   , genIPv4Network
   , genIp6Addr
   , genIp6Net
@@ -441,6 +442,14 @@ genIPAddressRange :: Gen IPAddressRange
 genIPAddressRange = mkIPAddressRange =<< oneof
   [ genIPv4, genIp6Addr, pure "192.0.2.10-192.0.2.20"
   , pure "2001:db8::10-2001:db8::ffff" ]
+
+-- | Generates an arbitrary address to reserve, with an optional kind.
+genReservedIP :: Gen ReservedIP
+genReservedIP = do
+  addr <- oneof [ genIPv4, genIp6Addr, pure "192.0.2.10-192.0.2.20"
+                , pure "2001:db8::10-2001:db8::ffff" ]
+  kind <- elements ["", "=extern", "=shared"]
+  mkReservedIP $ addr ++ kind
 
 -- | Generate an arbitrary IPv4 network in textual form.
 genIPv4AddrRange :: Gen String

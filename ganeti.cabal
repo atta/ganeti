@@ -400,6 +400,7 @@ Executable htest
     base64-bytestring,
     filepath,
     lens,
+    mtl,
     network,
     unix,
     old-time

@@ -4404,6 +4404,7 @@ def OSEnvironment(instance, inst_os, debug=0):
       result["NIC_%d_NAME" % idx] = nic.name
     if nic.ip:
       result["NIC_%d_IP" % idx] = nic.ip
+      result["NIC_%d_IP_SHARED" % idx] = str(nic.IsIpShared())
     result["NIC_%d_MODE" % idx] = nic.nicparams[constants.NIC_MODE]
     if nic.nicparams[constants.NIC_MODE] == constants.NIC_MODE_BRIDGED:
       result["NIC_%d_BRIDGE" % idx] = nic.nicparams[constants.NIC_LINK]

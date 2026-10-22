@@ -37,6 +37,7 @@ L{GetSystemReservations}).
 
 """
 
+import collections
 import ipaddress
 import itertools
 
@@ -96,6 +97,30 @@ def GetUsedAddresses(net_uuid, instances):
           for nic in instance.nics
           for (network, address) in GetNicAddresses(nic)
           if network == net_uuid]
+
+
+def ParseReservedIp(value):
+  """Parses an address or a range of addresses to reserve.
+
+  @type value: string
+  @param value: an address or range, see L{ParseIpRange}, optionally followed
+      by C{=kind}, see L{constants.RESERVATION_KINDS}; without a kind, it is
+      reserved as L{constants.RESERVATION_EXTERN}
+  @rtype: tuple
+  @return: (address or range, kind)
+  @raise errors.AddressPoolError: if the value is invalid
+
+  """
+  (addresses, sep, kind) = value.partition("=")
+  if not sep:
+    kind = constants.RESERVATION_EXTERN
+  if kind not in constants.RESERVATION_KINDS:
+    raise errors.AddressPoolError("Invalid reservation kind '%s', must be"
+                                  " one of %s" %
+                                  (kind, ", ".join(sorted(
+                                    constants.RESERVATION_KINDS))))
+  ParseIpRange(addresses)
+  return (addresses, kind)
 
 
 def _ParseAddress(address):
@@ -270,7 +295,9 @@ class AddressPool(object):
                           in self.net.reserved_ranges or []),
                          key=_RangeKey)
 
-    self.used = frozenset(_ParseAddress(addr) for addr in used or [])
+    # addresses reserved as shared may be used by several NICs
+    self.used = collections.Counter(_ParseAddress(addr)
+                                    for addr in used or [])
 
   @property
   def prefixes(self):
@@ -366,6 +393,12 @@ class AddressPool(object):
     """
     return _ParseAddress(address) in self.used
 
+  def GetUseCount(self, address):
+    """Returns the number of NICs using an address.
+
+    """
+    return self.used[_ParseAddress(address)]
+
   def IsFree(self, address):
     """Checks whether an address is free.
 
@@ -418,7 +451,11 @@ class AddressPool(object):
                          for (start, end) in pieces))
 
   def Reserve(self, value, kind=constants.RESERVATION_EXTERN):
-    """Reserves an address or a range of addresses.
+    """Reserves an address or a range, or changes the kind of a reservation.
+
+    An address used by NICs can be reserved as
+    L{constants.RESERVATION_SHARED}, but not as
+    L{constants.RESERVATION_EXTERN}.
 
     Implicitly reserved addresses inside a range are skipped. Otherwise a
     range is reserved as a whole or not at all.
@@ -430,13 +467,15 @@ class AddressPool(object):
     (start, end) = self._ParseRange(value)
     pieces = self._GetPieces(start, end)
 
-    if start == end and self._GetRangeKind(start) is not None:
-      raise errors.AddressPoolError("IP %s is already reserved" % start)
+    if start == end and self._GetRangeKind(start) == kind:
+      raise errors.AddressPoolError("IP %s is already reserved as %s" %
+                                    (start, kind))
 
     used = self._GetUsedIn(pieces)
-    if used:
-      raise errors.AddressPoolError("IP %s is used by an instance" %
-                                    ", ".join(map(str, used)))
+    if used and kind == constants.RESERVATION_EXTERN:
+      raise errors.AddressPoolError("IP %s is used by %d instance NIC(s)" %
+                                    (", ".join(map(str, used)),
+                                     sum(self.used[addr] for addr in used)))
 
     # never expand ranges to single addresses, they can cover a whole /64
     for (first, last) in pieces:
@@ -450,14 +489,25 @@ class AddressPool(object):
     Addresses inside a range that are implicitly reserved or not reserved
     at all are skipped.
 
+    A shared reservation can't be released while more than one NIC uses the
+    address; if exactly one NIC uses it, it becomes an ordinary address in
+    use by that NIC. Otherwise a range is released as a whole or not at all.
+
     @type value: string
     @param value: address or range, see L{ParseIpRange}
 
     """
     (start, end) = self._ParseRange(value)
+    pieces = self._GetPieces(start, end)
+
+    for addr in self._GetUsedIn(pieces):
+      if (self.used[addr] > 1 and
+          self._GetRangeKind(addr) == constants.RESERVATION_SHARED):
+        raise errors.AddressPoolError("Shared IP %s is used by %d instance"
+                                      " NICs" % (addr, self.used[addr]))
 
     ranges = self.ranges
-    for (first, last) in self._GetPieces(start, end):
+    for (first, last) in pieces:
       ranges = _RemoveFromRanges(ranges, first, last)
     if ranges == self.ranges:
       raise errors.AddressPoolError("IP %s is not reserved" %
@@ -477,7 +527,7 @@ class AddressPool(object):
       if start.version == prefix.version:
         count += max(0, min(high, int(end)) - max(low, int(start)) + 1)
 
-    for addr in self.GetSystemReservations() | self.used:
+    for addr in self.GetSystemReservations() | set(self.used):
       if (addr.version == prefix.version and addr in prefix and
           self._GetRangeKind(addr) is None):
         count += 1
@@ -570,7 +620,7 @@ class AddressPool(object):
     prefix = self.prefixes[0]
 
     taken = frozenset(int(addr)
-                      for addr in self.GetSystemReservations() | self.used
+                      for addr in self.GetSystemReservations() | set(self.used)
                       if addr.version == prefix.version)
     ranges = [(int(start), int(end))
               for (start, end, _) in self.ranges
@@ -591,13 +641,19 @@ class AddressPool(object):
 
     raise errors.AddressPoolError("%s is full" % prefix)
 
+  def GetReservations(self, kind):
+    """Returns the reserved ranges of a kind, formatted as strings.
+
+    """
+    return [_FormatRange(start, end)
+            for (start, end, range_kind) in self.ranges
+            if range_kind == kind]
+
   def GetExternalReservations(self):
     """Returns the externally reserved ranges, formatted as strings.
 
     """
-    return [_FormatRange(start, end)
-            for (start, end, kind) in self.ranges
-            if kind == constants.RESERVATION_EXTERN]
+    return self.GetReservations(constants.RESERVATION_EXTERN)
 
   def CheckAddressesInNetwork(self):
     """Checks that all reservations and used addresses are in the network.

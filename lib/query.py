@@ -2888,6 +2888,9 @@ _NETWORK_STATS_FIELDS = {
            "Usage map of the IPv6 subnet, unavailable for large subnets"),
   "external_reservations":
     ("ExternalReservations", QFT_TEXT, 0, "External reservations"),
+  "shared_reservations":
+    ("SharedReservations", QFT_TEXT, 0,
+     "Shared reservations, which may be used by several NICs"),
   }
 
 

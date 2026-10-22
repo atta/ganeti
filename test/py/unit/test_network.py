@@ -404,3 +404,118 @@ def test_get_used_addresses():
     ]
   assert network.GetUsedAddresses("net1", instances) == ["192.0.2.1",
                                                          "2001:db8::1"]
+
+
+@pytest.mark.parametrize("value, expected", [
+  ("192.0.2.1", ("192.0.2.1", constants.RESERVATION_EXTERN)),
+  ("192.0.2.1=extern", ("192.0.2.1", constants.RESERVATION_EXTERN)),
+  ("fe80::2=shared", ("fe80::2", constants.RESERVATION_SHARED)),
+  ("192.0.2.1-192.0.2.9=shared",
+   ("192.0.2.1-192.0.2.9", constants.RESERVATION_SHARED)),
+  ("fe80::1-fe80::9", ("fe80::1-fe80::9", constants.RESERVATION_EXTERN)),
+])
+def test_parse_reserved_ip(value, expected):
+  assert network.ParseReservedIp(value) == expected
+  assert ht.TReservedIP(value)
+
+
+@pytest.mark.parametrize("value", [
+  "192.0.2.1=other",
+  "192.0.2.1=shared=extern",
+  "192.0.2.1=",
+  "=shared",
+  "192.0.2.1=shared-192.0.2.9=shared",
+  "192.0.2.9-192.0.2.1=shared",
+])
+def test_parse_reserved_ip_invalid(value):
+  with pytest.raises(errors.AddressPoolError):
+    network.ParseReservedIp(value)
+  assert not ht.TReservedIP(value)
+
+
+def test_reserve_shared_used():
+  pool = _InitPool("192.0.2.0/24", used=["192.0.2.5", "192.0.2.5"])
+  pool.Reserve("192.0.2.5", kind=constants.RESERVATION_SHARED)
+  assert pool.GetReservations(constants.RESERVATION_SHARED) == ["192.0.2.5"]
+  assert pool.GetUseCount("192.0.2.5") == 2
+  # used shared addresses are counted once
+  assert pool.GetReservedCount() == 3
+
+
+def test_change_kind():
+  pool = _InitPool("192.0.2.0/24")
+  pool.Reserve("192.0.2.5")
+  pool.Reserve("192.0.2.6")
+  pool.Reserve("192.0.2.5", kind=constants.RESERVATION_SHARED)
+  assert pool.GetExternalReservations() == ["192.0.2.6"]
+  assert pool.GetReservations(constants.RESERVATION_SHARED) == ["192.0.2.5"]
+  pool.Reserve("192.0.2.5", kind=constants.RESERVATION_EXTERN)
+  assert pool.GetExternalReservations() == ["192.0.2.5-192.0.2.6"]
+  with pytest.raises(errors.AddressPoolError):
+    pool.Reserve("192.0.2.5", kind=constants.RESERVATION_EXTERN)
+
+
+@pytest.mark.parametrize("users, can_release, can_change_to_extern", [
+  (0, True, True),
+  (1, True, False),
+  (2, False, False),
+])
+def test_shared_rules(users, can_release, can_change_to_extern):
+  def _Pool():
+    net = objects.Network(name="net", network="192.0.2.0/24",
+                          reserved_ranges=[["192.0.2.5", "192.0.2.5",
+                                            constants.RESERVATION_SHARED]])
+    return network.AddressPool(net, used=["192.0.2.5"] * users)
+
+  pool = _Pool()
+  if can_release:
+    pool.Release("192.0.2.5")
+    assert pool.GetReservationKind("192.0.2.5") is None
+  else:
+    with pytest.raises(errors.AddressPoolError):
+      pool.Release("192.0.2.5")
+
+  pool = _Pool()
+  if can_change_to_extern:
+    pool.Reserve("192.0.2.5")
+    assert pool.GetExternalReservations() == ["192.0.2.5"]
+  else:
+    with pytest.raises(errors.AddressPoolError):
+      pool.Reserve("192.0.2.5")
+
+
+def test_shared_not_allocated():
+  pool = _InitPool("192.0.2.0/30")
+  pool.Reserve("192.0.2.1", kind=constants.RESERVATION_SHARED)
+  assert pool.GenerateFree() == "192.0.2.2"
+
+
+def test_change_kind_of_range():
+  pool = _InitPool("192.0.2.0/24", used=["192.0.2.25"])
+  pool.Reserve("192.0.2.10-192.0.2.19")
+  pool.Reserve("192.0.2.15-192.0.2.30", kind=constants.RESERVATION_SHARED)
+  assert pool.net.reserved_ranges == [
+    ["192.0.2.10", "192.0.2.14", constants.RESERVATION_EXTERN],
+    ["192.0.2.15", "192.0.2.30", constants.RESERVATION_SHARED],
+    ]
+
+  # contains a used address
+  with pytest.raises(errors.AddressPoolError):
+    pool.Reserve("192.0.2.20-192.0.2.29")
+  pool.Reserve("192.0.2.15-192.0.2.24")
+  assert pool.net.reserved_ranges == [
+    ["192.0.2.10", "192.0.2.24", constants.RESERVATION_EXTERN],
+    ["192.0.2.25", "192.0.2.30", constants.RESERVATION_SHARED],
+    ]
+
+
+def test_release_shared_range_used():
+  pool = _InitPool("192.0.2.0/24", used=["192.0.2.25"] * 2)
+  pool.Reserve("192.0.2.20-192.0.2.30", kind=constants.RESERVATION_SHARED)
+  before = list(pool.net.reserved_ranges)
+  with pytest.raises(errors.AddressPoolError, match="used by 2 instance NICs"):
+    pool.Release("192.0.2.20-192.0.2.30")
+  assert pool.net.reserved_ranges == before
+  pool.Release("192.0.2.26-192.0.2.30")
+  assert pool.GetReservations(constants.RESERVATION_SHARED) == \
+    ["192.0.2.20-192.0.2.25"]

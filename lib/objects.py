@@ -48,6 +48,7 @@ pass to and from external parties.
 # R0902: Allow instances of these objects to have more than 20 attributes
 
 import configparser
+import ipaddress
 import re
 import copy
 import logging
@@ -557,10 +558,24 @@ class NIC(ConfigObject):
     for (idx, (address, netinfo)) in enumerate(addresses):
       addr_prefix = "%sADDITIONAL%d_" % (prefix, idx)
       result["%sIP" % addr_prefix] = address
+      shared = False
       if netinfo:
         nobj = Network.FromDict(dict(netinfo))
         result.update(nobj.HooksDict(addr_prefix))
+        shared = nobj.IsShared(address)
+      result["%sSHARED" % addr_prefix] = str(shared)
     return result
+
+  def IsIpShared(self):
+    """Checks whether the primary address is reserved as shared.
+
+    The network is taken from C{netinfo}, which is set when sending the NIC
+    to a node.
+
+    """
+    if not self.ip or not self.netinfo:
+      return False
+    return Network.FromDict(dict(self.netinfo)).IsShared(self.ip)
 
   def GetAdditionalHooksDict(self, prefix=""):
     """Export a dictionary with the additional addresses of the NIC.
@@ -2468,6 +2483,27 @@ class Network(TaggableObject):
       self.reserved_ranges = []
     if self.type is None:
       self.type = constants.NETWORK_TYPE_LAYER2_LAYER3
+
+  def GetReservationKind(self, address):
+    """Returns the kind of the reservation of an address, or C{None}.
+
+    """
+    try:
+      addr = ipaddress.ip_address(address)
+    except ValueError:
+      return None
+    for (start, end, kind) in self.reserved_ranges or []:
+      start = ipaddress.ip_address(start)
+      end = ipaddress.ip_address(end)
+      if start.version == addr.version and start <= addr <= end:
+        return kind
+    return None
+
+  def IsShared(self, address):
+    """Checks whether an address is reserved as shared.
+
+    """
+    return self.GetReservationKind(address) == constants.RESERVATION_SHARED
 
   def HooksDict(self, prefix=""):
     """Export a dictionary used by hooks with a network's information.

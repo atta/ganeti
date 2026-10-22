@@ -86,7 +86,9 @@ def test_hooks_dict():
     "INSTANCE_NIC0_ADDITIONAL0_NETWORK_SUBNET6": "2001:db8::/64",
     "INSTANCE_NIC0_ADDITIONAL0_NETWORK_GATEWAY6": "fe80::1",
     "INSTANCE_NIC0_ADDITIONAL0_NETWORK_TYPE": constants.NETWORK_TYPE_LAYER3,
+    "INSTANCE_NIC0_ADDITIONAL0_SHARED": "False",
     "INSTANCE_NIC0_ADDITIONAL1_IP": "198.51.100.10",
+    "INSTANCE_NIC0_ADDITIONAL1_SHARED": "False",
     }
   # the network information is not modified
   assert netinfo == _Network().ToDict()
@@ -122,3 +124,36 @@ def test_used_addresses():
   assert network.GetUsedAddresses("l3", instances) == ["2001:db8::1",
                                                        "2001:db8::3"]
   assert network.GetUsedAddresses("net", instances) == ["192.0.2.1"]
+
+
+def test_hooks_dict_shared():
+  net = _Network()
+  net.reserved_ranges = [["fe80::2", "fe80::2", constants.RESERVATION_SHARED]]
+  env = objects.NIC.AdditionalHooksDict([("fe80::2", net.ToDict()),
+                                         ("2001:db8::42", net.ToDict())])
+  assert env["ADDITIONAL0_SHARED"] == "True"
+  assert env["ADDITIONAL1_SHARED"] == "False"
+
+
+def test_ip_shared():
+  net = _Network()
+  net.reserved_ranges = [["2001:db8::1", "2001:db8::1",
+                          constants.RESERVATION_SHARED]]
+  assert objects.NIC(ip="2001:db8::1", netinfo=net.ToDict()).IsIpShared()
+  assert not objects.NIC(ip="2001:db8::2", netinfo=net.ToDict()).IsIpShared()
+  assert not objects.NIC(ip="2001:db8::1").IsIpShared()
+
+
+def test_instance_hook_env_shared():
+  net = _Network()
+  net.reserved_ranges = [["2001:db8::1", "2001:db8::1",
+                          constants.RESERVATION_SHARED]]
+  nics = [("nic0", "uuid0", "2001:db8::1", "aa:00:00:00:00:01",
+           constants.NIC_MODE_ROUTED, "rt", "", net.uuid, net.ToDict())]
+  env = instance_utils.BuildInstanceHookEnv(
+    "inst", "node1", [], "os", "up", 128, 128, 1, nics, "diskless", [],
+    {}, {}, constants.HT_FAKE, [],
+    nics_additional=[[("2001:db8::1", net.ToDict())]])
+  assert env["INSTANCE_NIC0_IP_SHARED"] == "True"
+  assert env["INSTANCE_NIC0_ADDITIONAL_COUNT"] == "1"
+  assert env["INSTANCE_NIC0_ADDITIONAL0_SHARED"] == "True"

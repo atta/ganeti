@@ -44,6 +44,10 @@ def _Extern(start, end=None):
   return [start, end or start, constants.RESERVATION_EXTERN]
 
 
+def _Shared(start, end=None):
+  return [start, end or start, constants.RESERVATION_SHARED]
+
+
 class TestLUNetworkAdd(CmdlibTestCase):
   def _GetNetwork(self, name):
     return self.cfg.GetNetwork(self.cfg.LookupNetwork(name))
@@ -161,7 +165,7 @@ class TestLUNetworkSetParams(CmdlibTestCase):
                          add_reserved_ips=["192.0.2.10-192.0.2.30",
                                            "192.0.2.40"])
     self.ExecOpCode(op)
-    self.mcpu.assertLogContainsRegex("192.0.2.20 is used by an instance")
+    self.mcpu.assertLogContainsRegex("192.0.2.20 is used by 1 instance NIC")
     self.assertEqual(self.net.reserved_ranges, [_Extern("192.0.2.40")])
 
   def testReleaseGateway(self):
@@ -194,10 +198,62 @@ class TestLUNetworkSetParams(CmdlibTestCase):
     op = self.CopyOpCode(self.op, network6="2001:db8:1::/64")
     self.ExecOpCodeExpectOpPrereqError(op, "does not contain gateway")
 
+  def testReserveKinds(self):
+    op = self.CopyOpCode(self.op,
+                         add_reserved_ips=["192.0.2.5=shared",
+                                           "192.0.2.6=extern",
+                                           "192.0.2.7",
+                                           "2001:db8::5=shared"])
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.reserved_ranges,
+                     [_Shared("192.0.2.5"),
+                      _Extern("192.0.2.6", "192.0.2.7"),
+                      _Shared("2001:db8::5")])
+
+    # changing the kind
+    op = self.CopyOpCode(self.op, add_reserved_ips=["192.0.2.5"])
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.reserved_ranges,
+                     [_Extern("192.0.2.5", "192.0.2.7"),
+                      _Shared("2001:db8::5")])
+
+  def testReserveRangeKinds(self):
+    op = self.CopyOpCode(self.op,
+                         add_reserved_ips=["192.0.2.10-192.0.2.30=shared",
+                                           "192.0.2.12-192.0.2.13=extern",
+                                           "192.0.2.15-192.0.2.25=extern"])
+    self.ExecOpCode(op)
+    # the last range contains an address used by an instance
+    self.mcpu.assertLogContainsRegex("192.0.2.20 is used by 1 instance NIC")
+    self.assertEqual(self.net.reserved_ranges,
+                     [_Shared("192.0.2.10", "192.0.2.11"),
+                      _Extern("192.0.2.12", "192.0.2.13"),
+                      _Shared("192.0.2.14", "192.0.2.30")])
+
+  def testReserveUsedAddressShared(self):
+    op = self.CopyOpCode(self.op, add_reserved_ips=["2001:db8::20=shared"])
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.reserved_ranges, [_Shared("2001:db8::20")])
+
+  def testReleaseSharedUsedTwice(self):
+    self.net.reserved_ranges = [_Shared("2001:db8::20")]
+    self.cfg.AddNewInstance(nics=[
+      self.cfg.CreateNic(network=self.net, ip="2001:db8::20")])
+    op = self.CopyOpCode(self.op, remove_reserved_ips=["2001:db8::20"])
+    self.ExecOpCode(op)
+    self.mcpu.assertLogContainsRegex("is used by 2 instance NICs")
+    self.assertEqual(self.net.reserved_ranges, [_Shared("2001:db8::20")])
+
+  def testReleaseSharedUsedOnce(self):
+    self.net.reserved_ranges = [_Shared("2001:db8::20")]
+    op = self.CopyOpCode(self.op, remove_reserved_ips=["2001:db8::20"])
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.reserved_ranges, [])
+
   def testReserveUsedAddress(self):
     op = self.CopyOpCode(self.op, add_reserved_ips=["2001:db8::20"])
     self.ExecOpCode(op)
-    self.mcpu.assertLogContainsRegex("used by an instance")
+    self.mcpu.assertLogContainsRegex("is used by 1 instance NIC")
     self.assertEqual(self.net.reserved_ranges, [])
 
   def testGatewayUsedByInstance(self):

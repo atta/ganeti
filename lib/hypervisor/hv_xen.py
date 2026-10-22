@@ -636,6 +636,7 @@ class XenHypervisor(hv_base.BaseHypervisor):
     data.write("MAC=%s\n" % nic.mac)
     if nic.ip:
       data.write("IP=%s\n" % nic.ip)
+      data.write("IP_SHARED=%s\n" % nic.IsIpShared())
     data.write("INTERFACE_INDEX=%s\n" % str(idx))
     if nic.name:
       data.write("INTERFACE_NAME=%s\n" % nic.name)

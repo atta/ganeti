@@ -999,13 +999,19 @@ class ConfigWriter(object):
       if node.secondary_ip != node.primary_ip:
         _AddIpAddress(node.secondary_ip, "node:%s/secondary" % node.name)
 
+    def _IsShared(net_uuid, address):
+      net = data.networks.get(net_uuid, None)
+      return net is not None and net.IsShared(address)
+
     for instance in data.instances.values():
       for idx, nic in enumerate(instance.nics):
         for entry in nic.GetAdditional():
+          if _IsShared(entry["network"], entry["ip"]):
+            continue
           _AddIpAddress("additional/%s/%s" % (entry["ip"], entry["network"]),
                         "instance:%s/nic:%d/additional" % (instance.name, idx))
 
-        if nic.ip is None:
+        if nic.ip is None or _IsShared(nic.network, nic.ip):
           continue
 
         nicparams = objects.FillDict(default_nicparams, nic.nicparams)

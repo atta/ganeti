@@ -723,6 +723,23 @@ def _CheckIPAddressRange(value):
 
 
 TIPAddressRange = TAnd(TString, _CheckIPAddressRange)
+
+
+@WithDesc("IP address or range of IP addresses with optional reservation kind")
+def _CheckReservedIP(value):
+  """Ensure a given address or range to reserve is valid.
+
+  It may be followed by C{=kind}, see L{constants.RESERVATION_KINDS}.
+
+  """
+  try:
+    network.ParseReservedIp(value)
+  except errors.AddressPoolError:
+    return False
+  return True
+
+
+TReservedIP = TAnd(TString, _CheckReservedIP)
 TIPv4Network = TAnd(TString, _CheckCIDRNetNotation)
 TIPv6Network = TAnd(TString, _CheckCIDR6NetNotation)
 

@@ -431,6 +431,44 @@ class TestLUInstanceCreate(CmdlibTestCase):
                          }])
     self.ExecOpCodeExpectOpPrereqError(op, "already in use")
 
+  def testSharedAddresses(self):
+    # a link-local address used on every NIC
+    l3 = self.cfg.AddNewNetwork(network="203.0.113.0/24",
+                                network6="fe80::/64",
+                                net_type=constants.NETWORK_TYPE_LAYER3,
+                                reserved_ranges=[
+                                  ["fe80::2", "fe80::2",
+                                   constants.RESERVATION_SHARED]])
+    # a service address
+    self.net.reserved_ranges = [["198.51.100.10", "198.51.100.10",
+                                 constants.RESERVATION_SHARED]]
+    self.cfg.AddNewInstance(nics=[
+      self.cfg.CreateNic(network=self.net, ip="198.51.100.10",
+                         additional=[(l3, "fe80::2")])])
+
+    nic = {
+      constants.INIC_IP: "198.51.100.10",
+      constants.INIC_NETWORK: self.net.name,
+      constants.INIC_ADDITIONAL: "%s:fe80::2" % l3.name,
+      }
+    op = self.CopyOpCode(self.diskless_op, nics=[nic, dict(nic)])
+    self.ExecOpCode(op)
+
+    inst = self.cfg.GetInstanceInfoByName(self.diskless_op.instance_name)
+    self.assertEqual([nic.ip for nic in inst.nics], ["198.51.100.10"] * 2)
+    self.assertEqual([nic.additional for nic in inst.nics],
+                     [[{"network": l3.uuid, "ip": "fe80::2"}]] * 2)
+
+  def testExternAddressRejected(self):
+    self.net.reserved_ranges = [["198.51.100.10", "198.51.100.10",
+                                 constants.RESERVATION_EXTERN]]
+    op = self.CopyOpCode(self.diskless_op,
+                         nics=[{
+                           constants.INIC_IP: "198.51.100.10",
+                           constants.INIC_NETWORK: self.net.name,
+                         }])
+    self.ExecOpCodeExpectOpPrereqError(op, "already in use")
+
   def testIpNotInNetwork(self):
     op = self.CopyOpCode(self.diskless_op,
                          nics=[{

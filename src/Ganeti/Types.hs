@@ -75,6 +75,8 @@ module Ganeti.Types
   , mkIPv6Address
   , IPAddressRange
   , mkIPAddressRange
+  , ReservedIP
+  , mkReservedIP
   , IPv6Network
   , mkIPv6Network
   , MigrationMode(..)
@@ -311,6 +313,20 @@ mkIPAddressRange address =
 instance JSON.JSON IPAddressRange where
   showJSON = JSON.showJSON . fromIPAddressRange
   readJSON v = JSON.readJSON v >>= mkIPAddressRange
+
+-- | An IPv4 or IPv6 address or range to reserve, optionally followed by
+-- @=kind@, see 'ReservationKind'.
+newtype ReservedIP = ReservedIP { fromReservedIP :: String }
+  deriving (Show, Eq, Ord)
+
+-- FIXME: this should check that 'address' is a valid reservation
+mkReservedIP :: Monad m => String -> m ReservedIP
+mkReservedIP address =
+  return ReservedIP { fromReservedIP = address }
+
+instance JSON.JSON ReservedIP where
+  showJSON = JSON.showJSON . fromReservedIP
+  readJSON v = JSON.readJSON v >>= mkReservedIP
 
 newtype IPv6Address = IPv6Address { fromIPv6Address :: String }
   deriving (Show, Eq, Ord)

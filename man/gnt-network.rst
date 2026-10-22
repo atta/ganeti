@@ -85,13 +85,32 @@ address. If a network has both an IPv4 and an IPv6 network, NICs using
 ``ip=pool`` get an IPv4 address.
 
 The ``--add-reserved-ips`` option takes a comma-separated list of IPv4
-and IPv6 addresses, which are reserved and not handed out to NICs by
-``ip=pool``. An inclusive range of addresses is given by its first and
-last address, separated by ``-``, e.g.
-``192.0.2.5,192.0.2.100-192.0.2.199``. Each address or range must be
-inside the network of its family and must not be in use by an instance.
-Addresses inside a range that are always reserved (see above) are
-skipped.
+and IPv6 addresses to reserve. An inclusive range of addresses is given
+by its first and last address, separated by ``-``. Each address or range
+must be inside the network of its family. Addresses inside a range that
+are always reserved (see above) are skipped. Reserved addresses are
+never handed out to NICs by ``ip=pool``. An address or range can be
+followed by ``=``\ *kind*, the kind of the reservation, which is one of:
+
+``extern`` (default)
+  The address can't be assigned to NICs. It must not be in use by an
+  instance.
+
+``shared``
+  The address can be assigned explicitly to any number of NICs, as
+  their IP address or as an additional address. This is meant for
+  service addresses announced by several instances (anycast/ECMP or
+  failover by the routing layer), or for link-local addresses that are
+  identical on every NIC. An address in use by an instance can be
+  reserved as shared. Ganeti doesn't decide which instance serves a
+  shared address; in bridged mode, using it on several NICs of the same
+  segment leads to address conflicts.
+
+Reserving addresses that are already reserved changes the kind of their
+reservation. A range is processed as a whole; if one of its addresses
+can't be reserved, none of them is. For example::
+
+  --add-reserved-ips=192.0.2.5,192.0.2.100-192.0.2.199=shared,fe80::2=shared
 
 The usage of the addresses of a network is not stored, it is derived
 from the NICs referencing the network. Addresses become free as soon as
@@ -140,10 +159,12 @@ removed if there are no such addresses.
 
 The ``--remove-reserved-ips`` option takes a comma-separated list of
 IPv4 and IPv6 addresses and address ranges whose reservations are
-released. A range doesn't have to match one that was added before;
-addresses inside it that are not reserved are skipped. Removing the
-middle of a reserved range splits it. All other options are documented
-in the **add** command above.
+released, regardless of their kind. A range doesn't have to match one
+that was added before; addresses inside it that are not reserved are
+skipped. Removing the middle of a reserved range splits it. A shared
+reservation can't be released, nor changed to ``extern``, while more
+than one NIC uses the address. All other options are documented in the
+**add** command above.
 
 See **ganeti**\(7) for a description of ``--submit`` and other common
 options.

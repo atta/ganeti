@@ -105,6 +105,9 @@ networkFields =
   , (FieldDefinition "external_reservations" "ExternalReservations" QFTText
      "External reservations",
      FieldSimple (getReservationsString ReservationExtern), QffNormal)
+  , (FieldDefinition "shared_reservations" "SharedReservations" QFTText
+     "Shared reservations, which may be used by several NICs",
+     FieldSimple (getReservationsString ReservationShared), QffNormal)
   ] ++
   timeStampFields ++
   uuidFields "Network" ++

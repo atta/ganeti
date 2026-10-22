@@ -1873,7 +1873,7 @@ pNetworkAddRsvdIps =
   withDoc "Which IP addresses to reserve" .
   renameField "NetworkAddRsvdIps" .
   optionalField $
-  simpleField "add_reserved_ips" [t| [IPAddressRange] |]
+  simpleField "add_reserved_ips" [t| [ReservedIP] |]
 
 pNetworkRemoveRsvdIps :: Field
 pNetworkRemoveRsvdIps =

@@ -132,14 +132,17 @@ def BuildInstanceHookEnv(name, primary_node_name, secondary_node_names, os_type,
       env["INSTANCE_NIC%d_MODE" % idx] = mode
       env["INSTANCE_NIC%d_LINK" % idx] = link
       env["INSTANCE_NIC%d_VLAN" % idx] = vlan
+      shared = False
       if netinfo:
         nobj = objects.Network.FromDict(netinfo)
         env.update(nobj.HooksDict("INSTANCE_NIC%d_" % idx))
+        shared = bool(ip) and nobj.IsShared(ip)
       elif net:
         # FIXME: broken network reference: the instance NIC specifies a
         # network, but the relevant network entry was not in the config. This
         # should be made impossible.
         env["INSTANCE_NIC%d_NETWORK_NAME" % idx] = net
+      env["INSTANCE_NIC%d_IP_SHARED" % idx] = str(shared)
       if mode == constants.NIC_MODE_BRIDGED or \
          mode == constants.NIC_MODE_OVS:
         env["INSTANCE_NIC%d_BRIDGE" % idx] = link

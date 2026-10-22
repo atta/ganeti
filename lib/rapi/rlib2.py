@@ -114,7 +114,7 @@ NET_FIELDS = ["name", "type", "network", "gateway",
               "mac_prefix",
               "free_count", "reserved_count",
               "map", "map6", "group_list", "inst_list",
-              "external_reservations",
+              "external_reservations", "shared_reservations",
               ] + _COMMON_FIELDS
 
 G_FIELDS = [

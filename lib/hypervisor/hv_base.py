@@ -248,6 +248,7 @@ def ConfigureNIC(cmd, instance, seq, nic, tap, extra_env=None):
 
   if nic.ip:
     env["IP"] = nic.ip
+    env["IP_SHARED"] = str(nic.IsIpShared())
 
   if nic.name:
     env["INTERFACE_NAME"] = nic.name
@@ -305,6 +306,7 @@ def DeConfigureNIC(cmd, instance, seq, nic, tap):
 
   if nic.ip:
     env["IP"] = nic.ip
+    env["IP_SHARED"] = str(nic.IsIpShared())
 
   if nic.name:
     env["INTERFACE_NAME"] = nic.name
