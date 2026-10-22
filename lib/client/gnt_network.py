@@ -38,6 +38,8 @@ import itertools
 
 from ganeti.cli import *
 from ganeti import constants
+from ganeti import network
+from ganeti import objects
 from ganeti import opcodes
 from ganeti import utils
 from ganeti import objects
@@ -46,6 +48,10 @@ from ganeti import objects
 #: default list of fields for L{ListNetworks}
 _LIST_DEF_FIELDS = ["name", "network", "gateway",
                     "mac_prefix", "group_list", "tags"]
+
+
+#: number of addresses per line of the usage map
+_MAP_WIDTH = 64
 
 
 def _HandleReservedIPs(ips):
@@ -199,9 +205,78 @@ def ListNetworkFields(opts, args):
                            not opts.no_headers, cl=cl)
 
 
-def ShowNetworkConfig(_, args):
+def _GetNetworkAddresses(cl, net_uuid, instances):
+  """Returns the addresses of a network used by instances.
+
+  @type cl: L{luxi.Client}
+  @type net_uuid: string
+  @param net_uuid: the UUID of the network
+  @type instances: list
+  @param instances: the names of the instances using the network
+  @rtype: list of tuples
+  @return: (instance name, list of (NIC index, address)) tuples; the address
+      is C{None} for NICs without one
+
+  """
+  if not instances:
+    return []
+
+  result = cl.QueryInstances(instances, ["name", "nic.ips", "nic.networks"],
+                             use_locking=False)
+  return [(name, [(idx, ip) for (idx, (ip, net)) in enumerate(zip(ips, nets))
+                  if net == net_uuid])
+          for (name, ips, nets) in result]
+
+
+def _ParseReservations(value, kind):
+  """Converts a reservations query field to reserved ranges.
+
+  """
+  return [[str(start), str(end), kind]
+          for (start, end) in map(network.ParseIpRange,
+                                  filter(None, (value or "").split(", ")))]
+
+
+def _ShowUsageMap(title, subnet, mapping, pool, prefix, force):
+  """Shows the usage map of a subnet.
+
+  @type title: string
+  @param title: heading of the map
+  @param subnet: the subnet, C{None} if the network doesn't have one
+  @type mapping: string or None
+  @param mapping: the map, C{None} if the subnet is too large
+  @type pool: L{network.AddressPool}
+  @param pool: used to generate the map if C{mapping} is not available
+  @param prefix: the prefix of C{pool} the map is generated for
+  @type force: boolean
+  @param force: whether to show the map of large subnets
+
+  """
+  if not subnet:
+    return
+
+  if mapping is not None:
+    lines = ((idx, mapping[idx:idx + _MAP_WIDTH])
+             for idx in range(0, len(mapping), _MAP_WIDTH))
+  elif force:
+    lines = pool.IterMap(prefix, width=_MAP_WIDTH)
+  else:
+    ToStdout("  %s: not shown, %s has more than %d addresses (use --force to"
+             " show it anyway, which can take very long)", title, subnet,
+             constants.NETWORK_MAP_MAX_SIZE)
+    return
+
+  ToStdout("  %s:", title)
+  for (idx, line) in lines:
+    ToStdout("     %s %s %d", str(idx).rjust(4), line.ljust(_MAP_WIDTH),
+             idx + _MAP_WIDTH - 1)
+  ToStdout("         (X) used    (.) free")
+
+
+def ShowNetworkConfig(opts, args):
   """Show network information.
 
+  @param opts: the command line options selected by the user
   @type args: list
   @param args: should either be an empty list, in which case
       we show information about all nodes, or should contain
@@ -215,35 +290,42 @@ def ShowNetworkConfig(_, args):
                                     "network6", "gateway6",
                                     "mac_prefix",
                                     "free_count", "reserved_count",
-                                    "map", "group_list", "inst_list",
+                                    "map", "map6", "group_list", "inst_list",
                                     "external_reservations",
                                     "serial_no", "uuid"],
                             names=args, use_locking=False)
 
-  for (name, network, gateway, network6, gateway6,
+  for (name, subnet, gateway, subnet6, gateway6,
        mac_prefix, free_count, reserved_count,
-       mapping, group_list, instances, ext_res, serial, uuid) in result:
+       mapping, mapping6, group_list, instances, ext_res, serial,
+       uuid) in result:
     size = free_count + reserved_count
+    addresses = _GetNetworkAddresses(cl, uuid, instances)
+
     ToStdout("Network name: %s", name)
     ToStdout("UUID: %s", uuid)
     ToStdout("Serial number: %d", serial)
-    ToStdout("  Subnet: %s", network)
+    ToStdout("  Subnet: %s", subnet)
     ToStdout("  Gateway: %s", gateway)
-    ToStdout("  IPv6 Subnet: %s", network6)
+    ToStdout("  IPv6 Subnet: %s", subnet6)
     ToStdout("  IPv6 Gateway: %s", gateway6)
     ToStdout("  Mac Prefix: %s", mac_prefix)
-    if network:
+    if size:
       ToStdout("  Size: %d", size)
       ToStdout("  Free: %d (%.2f%%)", free_count,
                100 * float(free_count) / float(size))
-      ToStdout("  Usage map:")
-      lenmapping = len(mapping)
-      idx = 0
-      while idx < lenmapping:
-        line = mapping[idx: idx + 64]
-        ToStdout("     %s %s %d", str(idx).rjust(4), line.ljust(64), idx + 63)
-        idx += 64
-      ToStdout("         (X) used    (.) free")
+
+    # only used for the maps the master doesn't provide
+    ranges = _ParseReservations(ext_res, constants.RESERVATION_EXTERN)
+    pool = network.AddressPool(
+      objects.Network(name=name, network=subnet, gateway=gateway,
+                      network6=subnet6, gateway6=gateway6,
+                      reserved_ranges=ranges),
+      used=[ip for (_, nics) in addresses for (_, ip) in nics if ip])
+    _ShowUsageMap("Usage map", subnet, mapping, pool, pool.network,
+                  opts.force)
+    _ShowUsageMap("IPv6 usage map", subnet6, mapping6, pool, pool.network6,
+                  opts.force)
 
     if ext_res:
       ToStdout("  externally reserved IPs:")
@@ -258,16 +340,11 @@ def ShowNetworkConfig(_, args):
     else:
       ToStdout("  not connected to any node group")
 
-    if instances:
-      ToStdout("  used by %d instances:", len(instances))
-      for name in instances:
-        (ips, networks) = cl.QueryInstances([name], ["nic.ips", "nic.networks"],
-                                            use_locking=False)[0]
-        l = lambda value: ", ".join(str(idx) + ":" + str(ip)
-                                    for idx, (ip, net) in enumerate(value)
-                                      if net == uuid)
-
-        ToStdout("    %s: %s", name, l(zip(ips, networks)))
+    if addresses:
+      ToStdout("  used by %d instances:", len(addresses))
+      for (inst_name, nics) in addresses:
+        ToStdout("    %s: %s", inst_name,
+                 ", ".join("%d:%s" % (idx, ip) for (idx, ip) in nics))
     else:
       ToStdout("  not used by any instances")
 
@@ -351,8 +428,8 @@ commands = {
     ListNetworkFields, [ArgUnknown()], [NOHDR_OPT, SEP_OPT], "[<fields>...]",
     "Lists all available fields for networks"),
   "info": (
-    ShowNetworkConfig, ARGS_MANY_NETWORKS, [],
-    "[<network>...]", "Show information about the network(s)"),
+    ShowNetworkConfig, ARGS_MANY_NETWORKS, [FORCE_OPT],
+    "[--force] [<network>...]", "Show information about the network(s)"),
   "modify": (
     SetNetworkParams, ARGS_ONE_NETWORK,
     [DRY_RUN_OPT] + SUBMIT_OPTS +

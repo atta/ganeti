@@ -1867,14 +1867,14 @@ pNetworkAddRsvdIps =
   withDoc "Which IP addresses to reserve" .
   renameField "NetworkAddRsvdIps" .
   optionalField $
-  simpleField "add_reserved_ips" [t| [IPv4Address] |]
+  simpleField "add_reserved_ips" [t| [IPAddressRange] |]
 
 pNetworkRemoveRsvdIps :: Field
 pNetworkRemoveRsvdIps =
   withDoc "Which external IP addresses to release" .
   renameField "NetworkRemoveRsvdIps" .
   optionalField $
-  simpleField "remove_reserved_ips" [t| [IPv4Address] |]
+  simpleField "remove_reserved_ips" [t| [IPAddressRange] |]
 
 pNetworkMode :: Field
 pNetworkMode =

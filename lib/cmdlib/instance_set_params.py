@@ -2181,7 +2181,7 @@ class LUInstanceSetParams(LogicalUnit):
         # Show the Private(...) blurb.
         result.append(("os_private/%s" % key, repr(val)))
 
-    self.cfg.Update(self.instance, feedback_fn, self.proc.GetECId())
+    self.cfg.Update(self.instance, feedback_fn)
 
     if self.op.offline is None:
       # Ignore

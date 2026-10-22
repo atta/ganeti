@@ -61,7 +61,7 @@ import Ganeti.Locking.Locks ( GanetiLocks(ConfigLock, BGL)
                             , lockLevel, LockLevel
                             , ClientType(ClientOther), ClientId(..) )
 import qualified Ganeti.Locking.Waiting as LW
-import Ganeti.Objects (ConfigData, DRBDSecret, LogicalVolume, Ip4Address)
+import Ganeti.Objects (ConfigData, DRBDSecret, LogicalVolume, IpAddress)
 import Ganeti.Objects.Lens (configClusterL, clusterMasterNodeL)
 import Ganeti.WConfd.ConfigState (csConfigDataL)
 import qualified Ganeti.WConfd.ConfigVerify as V
@@ -224,42 +224,26 @@ generateDRBDSecret cid = do
 reserveLV :: ClientId -> LogicalVolume -> WConfdMonad ()
 reserveLV jobId lv = modifyTempResStateErr $ T.reserveLV jobId lv
 
--- *** IPv4s
+-- *** IP addresses
 
--- | Reserve a given IPv4 address for use by an instance.
-reserveIp :: ClientId -> T.NetworkUUID -> Ip4Address -> Bool -> WConfdMonad ()
+-- | Reserve a given IP address for use by an instance.
+reserveIp :: ClientId -> T.NetworkUUID -> IpAddress -> Bool -> WConfdMonad ()
 reserveIp = (((modifyTempResStateErr .) .) .) . T.reserveIp
 
 -- | Give a specific IP address back to an IP pool.
--- The IP address is returned to the IP pool designated by network id
--- and marked as reserved.
-releaseIp :: ClientId -> T.NetworkUUID -> Ip4Address -> WConfdMonad ()
+-- The IP address stays reserved until the job finishes.
+releaseIp :: ClientId -> T.NetworkUUID -> IpAddress -> WConfdMonad ()
 releaseIp = (((modifyTempResStateErr .) const .) .) . T.releaseIp
 
--- Find a free IPv4 address for an instance and reserve it.
-generateIp :: ClientId -> T.NetworkUUID -> WConfdMonad Ip4Address
+-- Find a free IP address for an instance and reserve it.
+generateIp :: ClientId -> T.NetworkUUID -> WConfdMonad IpAddress
 generateIp = (modifyTempResStateErr .) . T.generateIp
-
--- | Commit all reserved/released IP address to an IP pool.
--- The IP addresses are taken from the network's IP pool and marked as
--- reserved/free for instances.
---
--- Note that the reservations are kept, they are supposed to be cleaned
--- when a job finishes.
-commitTemporaryIps :: ClientId -> WConfdMonad ()
-commitTemporaryIps = modifyConfigDataErr_ . T.commitReservedIps
-
--- | Immediately release an IP address, without using the reservations pool.
-commitReleaseTemporaryIp
-  :: T.NetworkUUID -> Ip4Address -> WConfdMonad ()
-commitReleaseTemporaryIp net_uuid addr =
-  modifyConfigDataErr_ (const $ T.commitReleaseIp net_uuid addr)
 
 -- | List all IP reservations for the current client.
 --
 -- This function won't be needed once the corresponding calls are moved to
 -- WConfd.
-listReservedIps :: ClientId -> WConfdMonad [T.IPv4Reservation]
+listReservedIps :: ClientId -> WConfdMonad [T.IPReservation]
 listReservedIps jobId =
   liftM (S.toList . T.listReservedIps jobId . snd) readTempResState
 
@@ -409,12 +393,10 @@ exportedFunctions = [ 'echo
                     , 'generateDRBDSecret
                     -- LVs
                     , 'reserveLV
-                    -- IPv4s
+                    -- IP addresses
                     , 'reserveIp
                     , 'releaseIp
                     , 'generateIp
-                    , 'commitTemporaryIps
-                    , 'commitReleaseTemporaryIp
                     , 'listReservedIps
                     -- locking
                     , 'listLocks

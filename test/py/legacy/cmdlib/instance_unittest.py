@@ -2463,7 +2463,7 @@ class TestLUInstanceSetParams(CmdlibTestCase):
                          nics=[(constants.DDM_MODIFY, 0,
                                 {
                                   constants.INIC_NETWORK: net.name,
-                                  constants.INIC_IP: "123.123.123.1"
+                                  constants.INIC_IP: "123.123.123.10"
                                 })])
     self.ExecOpCode(op)
 

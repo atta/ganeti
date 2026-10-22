@@ -42,6 +42,7 @@ import logging
 import optparse
 import time
 import functools
+import ipaddress
 from io import StringIO
 
 from ganeti import cli
@@ -52,6 +53,7 @@ from ganeti import bootstrap
 from ganeti import config
 from ganeti import pathutils
 from ganeti import netutils
+from ganeti import network
 
 from ganeti.utils import version
 
@@ -314,6 +316,43 @@ class CfgUpgrade(object):
     networks = self.config_data.get("networks", None)
     if not networks:
       self.config_data["networks"] = {}
+    for net in self.config_data["networks"].values():
+      self._UpgradeNetworkReservations(net)
+
+  @staticmethod
+  def _UpgradeNetworkReservations(net):
+    """Converts the reservation bitmaps of a network to reserved ranges.
+
+    The usage of addresses by instances is derived from the NICs, so the
+    instance reservations are dropped. The external reservations become
+    reserved ranges, except the addresses that are implicitly reserved
+    (network, broadcast and gateway addresses).
+
+    """
+    ext_reservations = net.pop("ext_reservations", None)
+    net.pop("reservations", None)
+    if "reserved_ranges" in net:
+      return
+
+    ranges = []
+    if ext_reservations and net.get("network"):
+      prefix = ipaddress.IPv4Network(net["network"])
+      implicit = set(network.GetSystemReservations(prefix))
+      if net.get("gateway"):
+        implicit.add(ipaddress.IPv4Address(net["gateway"]))
+
+      for (idx, bit) in enumerate(ext_reservations):
+        addr = prefix.network_address + idx
+        if bit != "1" or addr in implicit:
+          continue
+        if ranges and int(ranges[-1][1]) + 1 == int(addr):
+          ranges[-1][1] = addr
+        else:
+          ranges.append([addr, addr])
+
+    net["reserved_ranges"] = [[str(start), str(end),
+                               constants.RESERVATION_EXTERN]
+                              for (start, end) in ranges]
 
   @OrFail("Upgrading cluster")
   def UpgradeCluster(self):
@@ -1033,20 +1072,60 @@ class CfgUpgrade(object):
 
   @OrFail("Checking network sizes")
   def DowngradeNetworks(self):
-    """Check that all networks can be handled by the previous version.
+    """Regenerate the reservation bitmaps of the networks.
 
-    Older versions require an IPv4 subnet of size /16 to /30.
+    Older versions require an IPv4 subnet of size /16 to /30, and can't
+    represent shared or IPv6 reservations, nor IPv6 addresses of NICs in
+    networks.
 
     """
     networks = self.config_data.get("networks", {})
-    for net in networks.values():
+    nics = [nic
+            for inst in self.config_data.get("instances", {}).values()
+            for nic in inst.get("nics", [])]
+
+    for (uuid, net) in networks.items():
+      if "reserved_ranges" not in net:
+        # already in the old format
+        continue
+
       subnet = net.get("network", None)
       if subnet is None:
         raise Error("Network '%s' has no IPv4 subnet" % net["name"])
-      prefixlen = int(subnet.split("/")[1])
-      if not 16 <= prefixlen <= 30:
+      prefix = ipaddress.IPv4Network(subnet)
+      if not 16 <= prefix.prefixlen <= 30:
         raise Error("Network '%s' has an IPv4 subnet of size /%d, only /16"
-                    " to /30 are supported" % (net["name"], prefixlen))
+                    " to /30 are supported" % (net["name"], prefix.prefixlen))
+
+      ext_reserved = set(network.GetSystemReservations(prefix))
+      if net.get("gateway"):
+        ext_reserved.add(ipaddress.IPv4Address(net["gateway"]))
+      for (start, end, kind) in net["reserved_ranges"]:
+        start = ipaddress.ip_address(start)
+        end = ipaddress.ip_address(end)
+        if kind != constants.RESERVATION_EXTERN or start.version != 4:
+          raise Error("Network '%s' has a %s reservation of %s-%s, which is"
+                      " not supported" % (net["name"], kind, start, end))
+        ext_reserved.update(ipaddress.IPv4Address(addr)
+                            for addr in range(int(start), int(end) + 1))
+
+      used = set()
+      for nic in nics:
+        if nic.get("network") != uuid or not nic.get("ip"):
+          continue
+        addr = ipaddress.ip_address(nic["ip"])
+        if addr.version != 4:
+          raise Error("Network '%s' is used by the IPv6 address %s, which is"
+                      " not supported" % (net["name"], addr))
+        used.add(addr)
+
+      def _Bitmap(addrs):
+        return "".join("1" if addr in addrs else "0"
+                       for addr in prefix)
+
+      net["ext_reservations"] = _Bitmap(ext_reserved)
+      net["reservations"] = _Bitmap(used)
+      net.pop("reserved_ranges", None)
 
   def DowngradeAll(self):
     self.config_data["version"] = version.BuildVersion(DOWNGRADE_MAJOR,

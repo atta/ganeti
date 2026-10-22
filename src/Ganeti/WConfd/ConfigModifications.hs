@@ -46,13 +46,12 @@ import qualified Data.ByteString.UTF8 as UTF8
 import Control.Lens.Traversal (mapMOf)
 import Control.Monad (unless, when, forM_, foldM, liftM2)
 import Control.Monad.Except (MonadError, throwError)
-import Control.Monad.Fail (MonadFail)
 import Control.Monad.IO.Class (liftIO)
-import Control.Monad.Trans.State (StateT, get, put, modify,
+import Control.Monad.Trans.State (StateT, get, modify,
                                   runStateT, execStateT)
 import Data.Foldable (fold)
 import Data.List (elemIndex)
-import Data.Maybe (isJust, maybeToList, fromMaybe, fromJust)
+import Data.Maybe (isJust, maybeToList, fromMaybe)
 import Language.Haskell.TH (Name)
 import System.Time (getClockTime, ClockTime)
 import Text.Printf (printf)
@@ -421,10 +420,10 @@ removeInstanceDisk' iUuid dUuid ct =
 
 -- * RPCs
 
--- | Add a new instance to the configuration, release DRBD minors,
--- and commit temporary IPs, all while temporarily holding the config
--- lock. Return True upon success and False if the config lock was not
--- available and the client should retry.
+-- | Add a new instance to the configuration and release DRBD minors,
+-- all while temporarily holding the config lock. Return True upon
+-- success and False if the config lock was not available and the client
+-- should retry.
 addInstance :: Instance -> ClientId -> Bool -> WConfdMonad Bool
 addInstance inst cid replace = do
   ct <- liftIO getClockTime
@@ -436,11 +435,10 @@ addInstance inst cid replace = do
       addInst i = csConfigDataL . configInstancesL
                   . alterContainerL (UTF8.fromString $ uuidOf i)
                      .~ Just i
-      commitRes tr = mapMOf csConfigDataL $ T.commitReservedIps cid tr
   r <- modifyConfigWithLock
-         (\tr cs -> do
+         (\_ cs -> do
            toError $ addInstanceChecks inst replace cs
-           commitRes tr $ addInst (setMtime . setCtime $ inst) cs)
+           return $ addInst (setMtime . setCtime $ inst) cs)
          . T.releaseDRBDMinors . UTF8.fromString $ uuidOf inst
   logDebug $ "AddInstance: result of config modification is " ++ show r
   return $ isJust r
@@ -515,24 +513,11 @@ removeInstance iUuid = do
           . instNetworkPort)
         . (^. iL))
 
-      -- Release all IP addresses to the pool
-      g :: (MonadError GanetiException m, Functor m, MonadFail m) =>
-        StateT ConfigState m ()
-      g = get >>= (maybe
-        (return ())
-        (mapM_ (\nic ->
-          when ((isJust . nicNetwork $ nic) && (isJust . nicIp $ nic)) $ do
-            let network = fromJust . nicNetwork $ nic
-            ip <- readIp4Address (fromJust . nicIp $ nic)
-            get >>= mapMOf csConfigDataL (T.commitReleaseIp
-                                          (UTF8.fromString network) ip) >>= put)
-          . instNics)
-        . (^. iL))
-
-      -- Remove the instance and update cluster serial num, and mtime
+      -- Remove the instance and update cluster serial num, and mtime.
+      -- The IP addresses of its NICs become free with it.
       h :: Monad m => StateT ConfigState m ()
       h = modify $ (iL .~ Nothing) . (sL %~ (+1)) . (mL .~ ct)
-  isJust <$> modifyConfigWithLock (const $ execStateT (f >> g >> h)) (return ())
+  isJust <$> modifyConfigWithLock (const $ execStateT (f >> h)) (return ())
 
 -- | Allocate a port.
 -- The port will be taken from the available port pool or from the

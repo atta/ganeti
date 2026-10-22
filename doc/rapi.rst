@@ -1001,18 +1001,19 @@ Example::
 
     [
       {
-        'external_reservations': '10.0.0.0, 10.0.0.1, 10.0.0.15',
-        'free_count': 13,
+        'external_reservations': '10.0.0.10-10.0.0.11',
+        'free_count': 11,
         'gateway': '10.0.0.1',
         'gateway6': null,
         'group_list': ['default(bridged, prv0)'],
         'inst_list': [],
         'mac_prefix': null,
-        'map': 'XX.............X',
+        'map': 'XX........XX...X',
+        'map6': null,
         'name': 'nat',
         'network': '10.0.0.0/28',
         'network6': null,
-        'reserved_count': 3,
+        'reserved_count': 5,
         'tags': ['nfdhcpd'],
         // ...
       },

@@ -2411,9 +2411,15 @@ class Network(TaggableObject):
     "network6",
     "gateway",
     "gateway6",
-    "reservations",
-    "ext_reservations",
+    "reserved_ranges",
     ] + _TIMESTAMPS + _UUID
+
+  def UpgradeConfig(self):
+    """Fill defaults for missing configuration values.
+
+    """
+    if self.reserved_ranges is None:
+      self.reserved_ranges = []
 
   def HooksDict(self, prefix=""):
     """Export a dictionary used by hooks with a network's information.
@@ -2444,13 +2450,14 @@ class Network(TaggableObject):
   def FromDict(cls, val):
     """Custom function for networks.
 
-    Remove deprecated network_type and family.
+    Remove deprecated network_type and family, and the reservation bitmaps
+    replaced by reserved_ranges. The bitmaps can still be found in the
+    network information stored with NICs, e.g. in the runtime files of KVM
+    instances started before the upgrade.
 
     """
-    if "network_type" in val:
-      del val["network_type"]
-    if "family" in val:
-      del val["family"]
+    for key in ["network_type", "family", "reservations", "ext_reservations"]:
+      val.pop(key, None)
     obj = super(Network, cls).FromDict(val)
     return obj
 

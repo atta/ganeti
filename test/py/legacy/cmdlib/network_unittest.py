@@ -1,0 +1,210 @@
+#!/usr/bin/python3
+#
+
+# Copyright (C) 2026 the Ganeti project
+# All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are
+# met:
+#
+# 1. Redistributions of source code must retain the above copyright notice,
+# this list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright
+# notice, this list of conditions and the following disclaimer in the
+# documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+# IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+# TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+# PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+# LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+# NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+# SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+"""Tests for LUNetwork*
+
+"""
+
+from ganeti import constants
+from ganeti import opcodes
+
+from testsupport import *
+
+import testutils
+
+
+def _Extern(start, end=None):
+  return [start, end or start, constants.RESERVATION_EXTERN]
+
+
+class TestLUNetworkAdd(CmdlibTestCase):
+  def _GetNetwork(self, name):
+    return self.cfg.GetNetwork(self.cfg.LookupNetwork(name))
+
+  def testAddIpv6Only(self):
+    op = opcodes.OpNetworkAdd(network_name="net6",
+                              network6="2001:db8::/64",
+                              add_reserved_ips=["2001:db8::5"],
+                              conflicts_check=False)
+    self.ExecOpCode(op)
+
+    net = self._GetNetwork("net6")
+    self.assertEqual(net.network, None)
+    self.assertEqual(net.reserved_ranges, [_Extern("2001:db8::5")])
+
+  def testAddMixedReservations(self):
+    op = opcodes.OpNetworkAdd(network_name="net",
+                              network="192.0.2.0/24",
+                              gateway="192.0.2.1",
+                              network6="2001:db8::/64",
+                              add_reserved_ips=["2001:db8::5",
+                                                "192.0.2.11",
+                                                "192.0.2.10"],
+                              conflicts_check=False)
+    self.ExecOpCode(op)
+
+    net = self._GetNetwork("net")
+    self.assertEqual(net.reserved_ranges,
+                     [_Extern("192.0.2.10", "192.0.2.11"),
+                      _Extern("2001:db8::5")])
+
+  def testAddReservationOutsideNetwork(self):
+    op = opcodes.OpNetworkAdd(network_name="net",
+                              network="192.0.2.0/24",
+                              add_reserved_ips=["2001:db8::5"],
+                              conflicts_check=False)
+    self.ExecOpCodeExpectOpExecError(op, "not inside the network")
+
+  def testAddGatewayWithoutSubnet(self):
+    op = opcodes.OpNetworkAdd(network_name="net",
+                              network6="2001:db8::/64",
+                              gateway="192.0.2.1",
+                              conflicts_check=False)
+    self.ExecOpCodeExpectOpPrereqError(op, "requires an IPv4 subnet")
+
+
+class TestLUNetworkSetParams(CmdlibTestCase):
+  def setUp(self):
+    super(TestLUNetworkSetParams, self).setUp()
+
+    self.net = self.cfg.AddNewNetwork(network="192.0.2.0/24",
+                                      gateway="192.0.2.1",
+                                      network6="2001:db8::/64")
+    self.cfg.AddNewInstance(nics=[
+      self.cfg.CreateNic(network=self.net, ip="192.0.2.20"),
+      self.cfg.CreateNic(network=self.net, ip="2001:db8::20"),
+      ])
+    self.op = opcodes.OpNetworkSetParams(network_name=self.net.name)
+
+  def testReserveAndRelease(self):
+    op = self.CopyOpCode(self.op,
+                         add_reserved_ips=["192.0.2.5", "192.0.2.6",
+                                           "2001:db8::5"])
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.reserved_ranges,
+                     [_Extern("192.0.2.5", "192.0.2.6"),
+                      _Extern("2001:db8::5")])
+
+    op = self.CopyOpCode(self.op, remove_reserved_ips=["192.0.2.5",
+                                                       "2001:db8::5"])
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.reserved_ranges, [_Extern("192.0.2.6")])
+
+  def testReserveAndReleaseRanges(self):
+    op = self.CopyOpCode(self.op,
+                         add_reserved_ips=["192.0.2.0-192.0.2.9",
+                                           "2001:db8::100-2001:db8::1ff"])
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.reserved_ranges,
+                     [_Extern("192.0.2.2", "192.0.2.9"),
+                      _Extern("2001:db8::100", "2001:db8::1ff")])
+
+    op = self.CopyOpCode(self.op,
+                         remove_reserved_ips=["192.0.2.0-192.0.2.7",
+                                              "2001:db8::110-2001:db8::1ff"])
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.reserved_ranges,
+                     [_Extern("192.0.2.8", "192.0.2.9"),
+                      _Extern("2001:db8::100", "2001:db8::10f")])
+
+  def testReserveRangeUsedAddress(self):
+    op = self.CopyOpCode(self.op,
+                         add_reserved_ips=["192.0.2.10-192.0.2.30",
+                                           "192.0.2.40"])
+    self.ExecOpCode(op)
+    self.mcpu.assertLogContainsRegex("192.0.2.20 is used by an instance")
+    self.assertEqual(self.net.reserved_ranges, [_Extern("192.0.2.40")])
+
+  def testReleaseGateway(self):
+    op = self.CopyOpCode(self.op, remove_reserved_ips=["192.0.2.1"])
+    self.ExecOpCode(op)
+    self.mcpu.assertLogContainsRegex("192.0.2.1 is reserved by the system")
+
+  def testUnsetGateway(self):
+    op = self.CopyOpCode(self.op, gateway=constants.VALUE_NONE,
+                         gateway6=constants.VALUE_NONE)
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.gateway, None)
+    self.assertEqual(self.net.gateway6, None)
+
+  def testRemoveNetwork6Used(self):
+    op = self.CopyOpCode(self.op, network6=constants.VALUE_NONE)
+    self.ExecOpCodeExpectOpPrereqError(op, "2001:db8::20 used by an instance")
+
+  def testRemoveNetwork6KeepsGateway6(self):
+    self.cfg.RemoveInstance(self.cfg.GetInstanceList()[0])
+    self.net.gateway6 = "2001:db8::1"
+    op = self.CopyOpCode(self.op, network6=constants.VALUE_NONE)
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.network6, None)
+    self.assertEqual(self.net.gateway6, "2001:db8::1")
+
+  def testChangeNetwork6Gateway6Outside(self):
+    self.cfg.RemoveInstance(self.cfg.GetInstanceList()[0])
+    self.net.gateway6 = "2001:db8::1"
+    op = self.CopyOpCode(self.op, network6="2001:db8:1::/64")
+    self.ExecOpCodeExpectOpPrereqError(op, "does not contain gateway")
+
+  def testReserveUsedAddress(self):
+    op = self.CopyOpCode(self.op, add_reserved_ips=["2001:db8::20"])
+    self.ExecOpCode(op)
+    self.mcpu.assertLogContainsRegex("used by an instance")
+    self.assertEqual(self.net.reserved_ranges, [])
+
+  def testGatewayUsedByInstance(self):
+    op = self.CopyOpCode(self.op, gateway="192.0.2.20")
+    self.ExecOpCodeExpectOpPrereqError(op, "used by an instance")
+
+  def testGatewayOutsideNetwork(self):
+    op = self.CopyOpCode(self.op, gateway="198.51.100.1")
+    self.ExecOpCodeExpectOpPrereqError(op, "does not contain gateway")
+
+  def testChangeNetwork6Used(self):
+    op = self.CopyOpCode(self.op, network6="2001:db8:1::/64")
+    self.ExecOpCodeExpectOpPrereqError(
+      op, "IP 2001:db8::20 used by an instance is not inside the network")
+
+  def testChangeNetwork6Reserved(self):
+    self.net.reserved_ranges = [_Extern("2001:db8::1:0:0:5")]
+    op = self.CopyOpCode(self.op, network6="2001:db8::/80")
+    self.ExecOpCodeExpectOpPrereqError(
+      op, "Reserved IPs 2001:db8::1:0:0:5 are not inside the network")
+
+  def testChangeNetwork6AndReserve(self):
+    self.cfg.RemoveInstance(self.cfg.GetInstanceList()[0])
+    op = self.CopyOpCode(self.op, network6="2001:db8:1::/64",
+                         add_reserved_ips=["2001:db8:1::5"])
+    self.ExecOpCode(op)
+    self.assertEqual(self.net.network6, "2001:db8:1::/64")
+    self.assertEqual(self.net.reserved_ranges, [_Extern("2001:db8:1::5")])
+
+
+if __name__ == "__main__":
+  testutils.GanetiTestProgram()

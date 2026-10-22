@@ -37,6 +37,8 @@ import ipaddress
 from ganeti import compat
 from ganeti import utils
 from ganeti import constants
+from ganeti import errors
+from ganeti import network
 from ganeti import objects
 from ganeti.serializer import Private
 
@@ -704,6 +706,21 @@ def _CheckCIDR6NetNotation(value):
 
 TIPv4Address = TAnd(TString, _CheckCIDRAddrNotation)
 TIPv6Address = TAnd(TString, _CheckCIDR6AddrNotation)
+
+
+@WithDesc("IP address or range of IP addresses")
+def _CheckIPAddressRange(value):
+  """Ensure a given address or range (C{first-last}) is valid.
+
+  """
+  try:
+    network.ParseIpRange(value)
+  except errors.AddressPoolError:
+    return False
+  return True
+
+
+TIPAddressRange = TAnd(TString, _CheckIPAddressRange)
 TIPv4Network = TAnd(TString, _CheckCIDRNetNotation)
 TIPv6Network = TAnd(TString, _CheckCIDR6NetNotation)
 

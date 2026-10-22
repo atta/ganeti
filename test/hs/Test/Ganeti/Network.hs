@@ -3,78 +3,102 @@
 
 module Test.Ganeti.Network
   ( testNetwork
-  , genBitStringMaxLen
   ) where
 
-import Data.Maybe (fromMaybe)
-
+import qualified Data.Set as S
 import Test.QuickCheck
 
+import qualified Ganeti.Constants as C
 import Ganeti.Network as Network
 import Ganeti.Objects as Objects
-import Ganeti.Objects.BitArray as BA
 
-import Test.Ganeti.Objects ( genBitStringMaxLen )
+import Test.Ganeti.Objects ()
 import Test.Ganeti.TestCommon
 import Test.Ganeti.TestHelper
 
+-- * Generators
+
+-- | Generates a network together with addresses used by NICs, taken from
+-- the beginning of its prefixes.
+genNetworkWithUsed :: Gen (Network, S.Set IpAddress)
+genNetworkWithUsed = do
+  net <- arbitrary
+  used <- fmap concat . mapM genUsed $ networkPrefixes net
+  return (net, S.fromList used)
+  where
+    genUsed prefix = do
+      let size = min 512 $ ipNetSize prefix
+          first = ipToInteger $ ipNetFirst prefix
+      offsets <- listOf $ choose (0, size - 1)
+      return [ addr | o <- offsets
+                    , Just addr <- [mkIpAddress (ipNetVersion prefix)
+                                                (first + o)] ]
+
+-- | The addresses of the first prefix of a network, if it is small enough
+-- to check all of them.
+smallPrefixAddresses :: Network -> Maybe [IpAddress]
+smallPrefixAddresses net =
+  case networkPrefixes net of
+    (prefix:_) | ipNetSize prefix <= 4096 -> Just $ ipNetAddresses prefix
+    _ -> Nothing
+
 -- * Test cases
 
--- | Check that the address pool's properties are calculated correctly.
-prop_addressPoolProperties :: Network -> Property
-prop_addressPoolProperties a =
-  conjoin
-    [ counterexample
-        ("Not all reservations are included in 'allReservations' of " ++
-         "address pool:" ++ show a) (allReservationsSubsumesInternal a)
-    , counterexample
-        ("Not all external reservations are covered by 'allReservations' " ++
-         "of address pool: " ++ show a)
-        (allReservationsSubsumesExternal a)
-    , counterexample
-        ("The counts of free and reserved addresses do not add up for " ++
-         "address pool: " ++ show a)
-        (checkCounts a)
-    , counterexample
-        ("'isFull' wrongly classified the status of the address pool: " ++
-         show a) (checkIsFull a)
-    , counterexample
-        ("Network map is inconsistent with reservations of address pool: " ++
-         show a) (checkGetMap a)
-    ]
+-- | Free and reserved addresses add up to the size of the network.
+prop_countsAddUp :: Property
+prop_countsAddUp =
+  forAll genNetworkWithUsed $ \(net, used) ->
+    getFreeCount used net + getReservedCount used net
+    ==? sum (map ipNetSize $ networkPrefixes net)
 
--- | Checks for the subset relation on 'Maybe' values.
-subsetMaybe :: Maybe BitArray -> Maybe BitArray -> Bool
-subsetMaybe (Just x) (Just y) = subset x y
-subsetMaybe x y = x == y -- only if they're both Nothing
+-- | Used, reserved and system reserved addresses are not free.
+prop_notFree :: Property
+prop_notFree =
+  forAll genNetworkWithUsed $ \(net, used) ->
+    let reserved = [ a | r <- networkReservedRanges net
+                       , a <- [rrStart r, rrEnd r] ]
+    in conjoin [ counterexample (show a) . not $ isFree used net a
+               | a <- S.toList used ++ S.toList (systemReservations net)
+                      ++ reserved ]
 
--- | Check that all internally reserved ips are included in 'allReservations'.
-allReservationsSubsumesInternal :: Network -> Bool
-allReservationsSubsumesInternal a =
-  reservations a `subsetMaybe` allReservations a
+-- | 'findFree' returns the lowest free address of the first prefix.
+prop_findFree :: Property
+prop_findFree =
+  forAll genNetworkWithUsed $ \(net, used) ->
+    case smallPrefixAddresses net of
+      Nothing -> property True
+      Just addrs ->
+        findFree used net ==? case filter (isFree used net) addrs of
+                                (a:_) -> Just a
+                                [] -> Nothing
 
--- | Check that all externally reserved ips are included in 'allReservations'.
-allReservationsSubsumesExternal :: Network -> Bool
-allReservationsSubsumesExternal a =
-  extReservations a `subsetMaybe` allReservations a
+-- | 'findFree' returns a free address.
+prop_findFreeIsFree :: Property
+prop_findFreeIsFree =
+  forAll genNetworkWithUsed $ \(net, used) ->
+    maybe (property True) (property . isFree used net) $ findFree used net
 
--- | Check that the counts of free and reserved ips add up.
-checkCounts :: Network -> Property
-checkCounts a =
-  netIpv4NumHosts a ==? toInteger (getFreeCount a + getReservedCount a)
-
--- | Check that the detection of a full network works correctly.
-checkIsFull :: Network -> Property
-checkIsFull a =
-  isFull a ==? maybe True (and . toList) (allReservations a)
-
--- | Check that the map representation of the network corresponds to the
--- network's reservations.
-checkGetMap :: Network -> Property
-checkGetMap a =
-  fromMaybe BA.empty (allReservations a)
-  ==? fromList (Prelude.map (== 'X') (getMap a))
+-- | The maps have one character per address of the prefix, marking
+-- exactly the free ones, and are missing for large prefixes.
+prop_getMap :: Property
+prop_getMap =
+  forAll genNetworkWithUsed $ \(net, used) ->
+    let expected version =
+          case filter ((== version) . ipNetVersion) $ networkPrefixes net of
+            (p:_) | ipNetSize p <= toInteger C.networkMapMaxSize ->
+              Just . map (mark used net) $ ipNetAddresses p
+            _ -> Nothing
+        -- keep the test fast, checking each address is slow
+        small = all ((\s -> s <= 4096 || s > 65536) . ipNetSize)
+                $ networkPrefixes net
+    in small ==> conjoin [ getMap used net ==? expected IPv4
+                         , getMap6 used net ==? expected IPv6 ]
+  where mark used net a = if isFree used net a then '.' else 'X'
 
 testSuite "Network"
-  [ 'prop_addressPoolProperties
+  [ 'prop_countsAddUp
+  , 'prop_notFree
+  , 'prop_findFree
+  , 'prop_findFreeIsFree
+  , 'prop_getMap
   ]

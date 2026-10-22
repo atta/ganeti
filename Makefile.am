@@ -1961,6 +1961,7 @@ python_tests_legacy = \
 	test/py/legacy/cmdlib/cluster_unittest.py \
 	test/py/legacy/cmdlib/cmdlib_unittest.py \
 	test/py/legacy/cmdlib/group_unittest.py \
+	test/py/legacy/cmdlib/network_unittest.py \
 	test/py/legacy/cmdlib/instance_unittest.py \
 	test/py/legacy/cmdlib/instance_migration_unittest.py \
 	test/py/legacy/cmdlib/instance_storage_unittest.py \
@@ -2054,7 +2055,9 @@ python_tests_unit = \
 	test/py/unit/test_vlan_syntax.py \
 	test/py/unit/cmdlib/test_instance_storage_drbd_wait.py \
 	test/py/unit/confd/test_client.py \
+	test/py/unit/test_cfgupgrade_networks.py \
 	test/py/unit/test_daemon.py \
+	test/py/unit/test_gnt_network.py \
 	test/py/unit/test_network.py \
 	test/py/unit/hypervisor/hv_kvm/test_monitor.py \
 	test/py/unit/hypervisor/hv_kvm/test_bus_manager.py \

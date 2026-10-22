@@ -50,11 +50,11 @@ import Ganeti.WConfd.TempRes
 
 -- * Instances
 
-instance Arbitrary IPv4ResAction where
+instance Arbitrary IPResAction where
   arbitrary = elements [minBound..maxBound]
 
-instance Arbitrary IPv4Reservation where
-  arbitrary = IPv4Res <$> arbitrary <*> arbitrary <*> arbitrary
+instance Arbitrary IPReservation where
+  arbitrary = IPRes <$> arbitrary <*> arbitrary <*> arbitrary
 
 instance (Arbitrary k, Ord k, Arbitrary v, Ord v)
          => Arbitrary (TempRes k v) where
@@ -69,8 +69,8 @@ instance Arbitrary TempResState where
 
 -- * Tests
 
-prop_IPv4Reservation_serialisation :: IPv4Reservation -> Property
-prop_IPv4Reservation_serialisation = testSerialisation
+prop_IPReservation_serialisation :: IPReservation -> Property
+prop_IPReservation_serialisation = testSerialisation
 
 prop_TempRes_serialisation :: TempRes Int Int -> Property
 prop_TempRes_serialisation = testSerialisation
@@ -78,6 +78,6 @@ prop_TempRes_serialisation = testSerialisation
 -- * The tests combined
 
 testSuite "WConfd/TempRes"
- [ 'prop_IPv4Reservation_serialisation
+ [ 'prop_IPReservation_serialisation
  , 'prop_TempRes_serialisation
  ]

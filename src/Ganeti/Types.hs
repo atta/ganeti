@@ -73,6 +73,8 @@ module Ganeti.Types
   , mkIPv4Network
   , IPv6Address
   , mkIPv6Address
+  , IPAddressRange
+  , mkIPAddressRange
   , IPv6Network
   , mkIPv6Network
   , MigrationMode(..)
@@ -108,6 +110,8 @@ module Ganeti.Types
   , IAllocatorMode(..)
   , iAllocatorModeToRaw
   , NICMode(..)
+  , ReservationKind(..)
+  , reservationKindToRaw
   , nICModeToRaw
   , JobStatus(..)
   , jobStatusToRaw
@@ -291,6 +295,20 @@ mkIPv4Network address =
 instance JSON.JSON IPv4Network where
   showJSON = JSON.showJSON . fromIPv4Network
   readJSON v = JSON.readJSON v >>= mkIPv4Network
+
+-- | An IPv4 or IPv6 address, or an inclusive range of them given as
+-- @first-last@.
+newtype IPAddressRange = IPAddressRange { fromIPAddressRange :: String }
+  deriving (Show, Eq, Ord)
+
+-- FIXME: this should check that 'address' is a valid ip
+mkIPAddressRange :: Monad m => String -> m IPAddressRange
+mkIPAddressRange address =
+  return IPAddressRange { fromIPAddressRange = address }
+
+instance JSON.JSON IPAddressRange where
+  showJSON = JSON.showJSON . fromIPAddressRange
+  readJSON v = JSON.readJSON v >>= mkIPAddressRange
 
 newtype IPv6Address = IPv6Address { fromIPv6Address :: String }
   deriving (Show, Eq, Ord)
@@ -678,6 +696,13 @@ $(THH.declareLADT ''String "NICMode"
   , ("NMExt",     "ext")
   ])
 $(THH.makeJSONInstance ''NICMode)
+
+-- | The kind of a reservation of addresses in a network.
+$(THH.declareLADT ''String "ReservationKind"
+  [ ("ReservationExtern", "extern")
+  , ("ReservationShared", "shared")
+  ])
+$(THH.makeJSONInstance ''ReservationKind)
 
 -- | The JobStatus data type. Note that this is ordered especially
 -- such that greater\/lesser comparison on values of this type makes

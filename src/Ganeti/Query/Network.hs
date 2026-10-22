@@ -44,13 +44,13 @@ module Ganeti.Query.Network
 
 import qualified Data.ByteString.UTF8 as UTF8
 import qualified Data.Map as Map
+import qualified Data.Set as S
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.List (find, intercalate)
 
 import Ganeti.JSON (fromContainer)
 import Ganeti.Network
 import Ganeti.Objects
-import qualified Ganeti.Objects.BitArray as BA
 import Ganeti.Query.Language
 import Ganeti.Query.Common
 import Ganeti.Query.Types
@@ -72,14 +72,19 @@ networkFields =
      FieldSimple (rsMaybeUnavail . networkMacPrefix), QffNormal)
   , (FieldDefinition "free_count" "FreeCount" QFTNumber "Number of available\
                                                        \ addresses",
-     FieldSimple (rsNormal . getFreeCount),
+     FieldConfig (\cfg net -> rsNormal $ getFreeCount (used cfg net) net),
      QffNormal)
-  , (FieldDefinition "map" "Map" QFTText "Actual mapping",
-     FieldSimple (rsNormal . getMap),
+  , (FieldDefinition "map" "Map" QFTText
+     "Usage map of the IPv4 subnet, unavailable for large subnets",
+     FieldConfig (\cfg net -> rsMaybeUnavail $ getMap (used cfg net) net),
+     QffNormal)
+  , (FieldDefinition "map6" "IPv6Map" QFTText
+     "Usage map of the IPv6 subnet, unavailable for large subnets",
+     FieldConfig (\cfg net -> rsMaybeUnavail $ getMap6 (used cfg net) net),
      QffNormal)
   , (FieldDefinition "reserved_count" "ReservedCount" QFTNumber
        "Number of reserved addresses",
-     FieldSimple (rsNormal . getReservedCount),
+     FieldConfig (\cfg net -> rsNormal $ getReservedCount (used cfg net) net),
      QffNormal)
   , (FieldDefinition "group_list" "GroupList" QFTOther
        "List of nodegroups (group name, NIC mode, NIC link)",
@@ -96,18 +101,20 @@ networkFields =
        . uuidOf), QffNormal)
   , (FieldDefinition "external_reservations" "ExternalReservations" QFTText
      "External reservations",
-     FieldSimple getExtReservationsString, QffNormal)
+     FieldSimple (getReservationsString ReservationExtern), QffNormal)
   ] ++
   timeStampFields ++
   uuidFields "Network" ++
   serialFields "Network" ++
   tagsFields
 
+-- | The addresses of a network used by NICs.
+used :: ConfigData -> Network -> S.Set IpAddress
+used cfg = usedAddresses cfg . uuidOf
+
 -- | The group fields map.
 fieldsMap :: FieldMap Network NoDataRuntime
 fieldsMap = fieldListToFieldMap networkFields
-
--- TODO: the following fields are not implemented yet: external_reservations
 
 -- | Given a network's UUID, this function lists all connections from
 -- the network to nodegroups including the respective mode and links.
@@ -164,21 +171,11 @@ getNetworkUuid cfg name =
                ((Map.elems . fromContainer . configNetworks) cfg)
   in fmap uuidOf net
 
--- | Computes the reservations list for a network.
---
--- This doesn't use the netmask for validation of the length, instead
--- simply iterating over the reservations.
-getReservations :: Maybe Ip4Network -> Maybe AddressPool -> [Ip4Address]
-getReservations Nothing _ = []
-getReservations _ Nothing = []
-getReservations (Just net) (Just pool) =
-  map snd . filter fst
-  $ zip (BA.toList . apReservations $ pool)
-        (iterate nextIp4Address $ ip4BaseAddr net)
-
--- | Computes the external reservations as string for a network.
-getExtReservationsString :: Network -> ResultEntry
-getExtReservationsString net =
-  let addrs = getReservations (networkNetwork net)
-                              (networkExtReservations net)
-  in rsNormal . intercalate ", " $ map show addrs
+-- | Formats the reserved ranges of a network of a given kind, single
+-- addresses as such and longer ranges as @start-end@.
+getReservationsString :: ReservationKind -> Network -> ResultEntry
+getReservationsString kind =
+  rsNormal . intercalate ", " . map fmt . filter ((== kind) . rrKind)
+  . networkReservedRanges
+  where fmt r | rrStart r == rrEnd r = show (rrStart r)
+              | otherwise = show (rrStart r) ++ "-" ++ show (rrEnd r)

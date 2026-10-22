@@ -628,15 +628,11 @@ class ConfigWriter(object):
     """
     self._wconfd.ReserveMAC(self._GetWConfdContext(), mac)
 
-  @ConfigSync(shared=1)
-  def CommitTemporaryIps(self, _ec_id):
-    """Tell WConfD to commit all temporary ids"""
-    self._wconfd.CommitTemporaryIps(self._GetWConfdContext())
-
   def ReleaseIp(self, net_uuid, address, _ec_id):
     """Give a specific IP address back to an IP pool.
 
-    The IP address is returned to the IP pool and marked as reserved.
+    The address stays reserved until the job finishes; it becomes free once
+    no NIC uses it any more.
 
     """
     if net_uuid:
@@ -645,7 +641,7 @@ class ConfigWriter(object):
       self._wconfd.ReleaseIp(self._GetWConfdContext(), net_uuid, address)
 
   def GenerateIp(self, net_uuid, _ec_id):
-    """Find a free IPv4 address for an instance.
+    """Find a free IP address for an instance.
 
     """
     if self._offline:
@@ -653,7 +649,7 @@ class ConfigWriter(object):
     return self._wconfd.GenerateIp(self._GetWConfdContext(), net_uuid)
 
   def ReserveIp(self, net_uuid, address, _ec_id, check=True):
-    """Reserve a given IPv4 address for use by an instance.
+    """Reserve a given IP address for use by an instance.
 
     """
     if self._offline:
@@ -3007,7 +3003,7 @@ class ConfigWriter(object):
     """
     return DetachedConfig(self._ConfigData())
 
-  def Update(self, target, feedback_fn, ec_id=None):
+  def Update(self, target, feedback_fn):
     """Notify function to be called after updates.
 
     This function must be called when an object (as returned by
@@ -3066,12 +3062,6 @@ class ConfigWriter(object):
     self.OutDate()
     target.serial_no = vals[0]
     target.mtime = float(vals[1])
-
-    if ec_id is not None:
-      # Commit all ips reserved by OpInstanceSetParams and OpGroupSetParams
-      # FIXME: After RemoveInstance is moved to WConfd, use its internal
-      # functions from TempRes module.
-      self.CommitTemporaryIps(ec_id)
 
     # Just verify the configuration with our feedback function.
     # It will get written automatically by the decorator.

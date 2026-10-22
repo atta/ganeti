@@ -146,6 +146,8 @@ $(genArbitrary ''IAllocatorMode)
 
 $(genArbitrary ''NICMode)
 
+$(genArbitrary ''ReservationKind)
+
 $(genArbitrary ''JobStatus)
 
 $(genArbitrary ''FinalizedJobStatus)

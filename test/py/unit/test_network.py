@@ -27,20 +27,25 @@
 # NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 # SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-"""Pytest tests for the IPv4 address pools of networks."""
+"""Pytest tests for the address pools of networks."""
 
 import ipaddress
 
 import pytest
 
+from ganeti import constants
 from ganeti import errors
+from ganeti import ht
 from ganeti import network
 from ganeti import objects
 
 
-def _InitPool(subnet, gateway=None):
-  net = objects.Network(name="net", network=subnet, gateway=gateway)
-  return network.AddressPool.InitializeNetwork(net)
+def _InitPool(subnet=None, gateway=None, subnet6=None, gateway6=None,
+              used=None):
+  net = objects.Network(name="net", network=subnet, gateway=gateway,
+                        network6=subnet6, gateway6=gateway6)
+  network.AddressPool.InitializeNetwork(net)
+  return network.AddressPool(net, used=used)
 
 
 @pytest.mark.parametrize("subnet, expected", [
@@ -63,6 +68,7 @@ def test_system_reservations(subnet, expected):
   ("192.0.2.0/30", 4, 2),
   ("192.0.2.0/31", 2, 2),
   ("192.0.2.1/32", 1, 1),
+  ("10.0.0.0/8", 2 ** 24, 2 ** 24 - 2),
 ])
 def test_counts(subnet, size, free):
   pool = _InitPool(subnet)
@@ -70,22 +76,35 @@ def test_counts(subnet, size, free):
   assert pool.GetFreeCount() + pool.GetReservedCount() == size
 
 
+def test_counts_ipv6():
+  pool = _InitPool(subnet6="2001:db8::/64", gateway6="2001:db8::1",
+                   used=["2001:db8::2"])
+  assert pool.GetReservedCount() == 3
+  assert pool.GetFreeCount() == 2 ** 64 - 3
+
+
+def test_counts_both_families():
+  pool = _InitPool("192.0.2.0/30", subnet6="2001:db8::/126")
+  assert pool.GetFreeCount() == 2 + 3
+  assert pool.GetReservedCount() == 2 + 1
+
+
 def test_point_to_point_gateway():
   pool = _InitPool("192.0.2.0/31", gateway="192.0.2.0")
-  assert pool.GetExternalReservations() == ["192.0.2.0"]
+  assert pool.GetExternalReservations() == []
+  assert pool.IsSystemReserved("192.0.2.0")
   assert pool.GenerateFree() == "192.0.2.1"
 
 
 def test_single_address_offlink_gateway():
   pool = _InitPool("192.0.2.1/32", gateway="169.254.0.1")
-  assert pool.GetExternalReservations() == []
+  assert not pool.IsSystemReserved("169.254.0.1")
   assert pool.GenerateFree() == "192.0.2.1"
   pool.Validate()
 
 
 def test_single_address_full():
-  pool = _InitPool("192.0.2.1/32")
-  pool.Reserve("192.0.2.1")
+  pool = _InitPool("192.0.2.1/32", used=["192.0.2.1"])
   assert pool.IsFull()
   with pytest.raises(errors.AddressPoolError):
     pool.GenerateFree()
@@ -102,7 +121,6 @@ def test_invalid_gateway(subnet, gateway):
 
 
 @pytest.mark.parametrize("subnet", [
-  "10.0.0.0/15",
   "2001:db8::/64",
   "192.0.2.1/24",
 ])
@@ -111,14 +129,11 @@ def test_invalid_subnet(subnet):
     _InitPool(subnet)
 
 
-def test_no_ipv4_subnet():
-  net = objects.Network(name="net", network6="2001:db8::/64")
-  pool = network.AddressPool.InitializeNetwork(net)
-  assert net.reservations is None
-  assert net.ext_reservations is None
+def test_no_subnet():
+  pool = _InitPool()
   assert pool.GetFreeCount() == 0
   assert pool.GetReservedCount() == 0
-  assert pool.GetMap() == ""
+  assert pool.GetMap(pool.network) is None
   assert not pool.Contains("192.0.2.1")
   with pytest.raises(errors.AddressPoolError):
     pool.GenerateFree()
@@ -143,3 +158,249 @@ def test_ipv6_gateway(subnet, gateway, valid):
   else:
     with pytest.raises(errors.AddressPoolError):
       network.AddressPool.InitializeNetwork(net)
+
+
+def test_ipv6_only():
+  pool = _InitPool(subnet6="2001:db8::/64")
+  assert pool.Contains("2001:db8::5")
+  assert not pool.Contains("192.0.2.1")
+  assert pool.GenerateFree() == "2001:db8::1"
+  with pytest.raises(errors.AddressPoolError):
+    pool.CheckGateway("192.0.2.1")
+
+
+def test_generate_prefers_ipv4():
+  pool = _InitPool("192.0.2.0/30", subnet6="2001:db8::/64",
+                   used=["192.0.2.1"])
+  assert pool.GenerateFree() == "192.0.2.2"
+
+
+def test_generate_skips_used_and_reserved():
+  pool = _InitPool("192.0.2.0/24", gateway="192.0.2.1",
+                   used=["192.0.2.2", "192.0.2.6"])
+  for addr in ["192.0.2.3", "192.0.2.4", "192.0.2.5"]:
+    pool.Reserve(addr)
+  assert pool.GenerateFree() == "192.0.2.7"
+
+
+def test_generate_large_range():
+  pool = _InitPool(subnet6="2001:db8::/64")
+  pool.ranges = [(ipaddress.ip_address("2001:db8::1"),
+                  ipaddress.ip_address("2001:db8::ffff:ffff:ffff"),
+                  constants.RESERVATION_EXTERN)]
+  assert pool.GenerateFree() == "2001:db8:0:0:1::"
+
+
+def test_full_network():
+  pool = _InitPool("192.0.2.0/30", used=["192.0.2.1"])
+  pool.Reserve("192.0.2.2")
+  assert pool.IsFull()
+  with pytest.raises(errors.AddressPoolError):
+    pool.GenerateFree()
+
+
+def test_reserve_merges_ranges():
+  pool = _InitPool("192.0.2.0/24", subnet6="2001:db8::/64")
+  for addr in ["192.0.2.12", "192.0.2.10", "2001:db8::5", "192.0.2.11"]:
+    pool.Reserve(addr)
+  assert pool.net.reserved_ranges == [
+    ["192.0.2.10", "192.0.2.12", constants.RESERVATION_EXTERN],
+    ["2001:db8::5", "2001:db8::5", constants.RESERVATION_EXTERN],
+    ]
+  assert pool.GetExternalReservations() == ["192.0.2.10-192.0.2.12",
+                                            "2001:db8::5"]
+
+
+def test_reserve_doesnt_merge_kinds():
+  pool = _InitPool("192.0.2.0/24")
+  pool.Reserve("192.0.2.10")
+  pool.Reserve("192.0.2.11", kind=constants.RESERVATION_SHARED)
+  assert len(pool.net.reserved_ranges) == 2
+
+
+def test_release_splits_ranges():
+  pool = _InitPool("192.0.2.0/24")
+  for addr in ["192.0.2.10", "192.0.2.11", "192.0.2.12"]:
+    pool.Reserve(addr)
+  pool.Release("192.0.2.11")
+  assert pool.GetExternalReservations() == ["192.0.2.10", "192.0.2.12"]
+  pool.Release("192.0.2.10")
+  assert pool.GetExternalReservations() == ["192.0.2.12"]
+  with pytest.raises(errors.AddressPoolError):
+    pool.Release("192.0.2.10")
+
+
+@pytest.mark.parametrize("addr", [
+  "198.51.100.1",   # outside the network
+  "192.0.2.0",      # network address
+  "192.0.2.1",      # gateway
+  "192.0.2.2",      # used by an instance
+  "invalid",
+])
+def test_reserve_invalid(addr):
+  pool = _InitPool("192.0.2.0/24", gateway="192.0.2.1", used=["192.0.2.2"])
+  with pytest.raises(errors.AddressPoolError):
+    pool.Reserve(addr)
+
+
+def test_reserve_twice():
+  pool = _InitPool("192.0.2.0/24")
+  pool.Reserve("192.0.2.5")
+  with pytest.raises(errors.AddressPoolError):
+    pool.Reserve("192.0.2.5")
+
+
+def test_ipv6_normalization():
+  pool = _InitPool(subnet6="2001:db8::/64", used=["2001:0db8:0::2"])
+  assert pool.IsUsed("2001:db8::2")
+  pool.Reserve("2001:DB8::0003")
+  assert pool.net.reserved_ranges == [
+    ["2001:db8::3", "2001:db8::3", constants.RESERVATION_EXTERN]]
+
+
+def test_map():
+  pool = _InitPool("192.0.2.0/29", gateway="192.0.2.1", used=["192.0.2.3"])
+  pool.Reserve("192.0.2.4")
+  assert pool.GetMap(pool.network) == "XX.XX..X"
+
+
+def test_iter_map():
+  pool = _InitPool("192.0.2.0/24", subnet6="2001:db8::/64",
+                   used=["192.0.2.70", "2001:db8::41"])
+  pool.Reserve("192.0.2.60-192.0.2.65")
+  pool.Reserve("192.0.2.128-192.0.2.200")
+
+  lines = list(pool.IterMap(pool.network))
+  assert [idx for (idx, _) in lines] == [0, 64, 128, 192]
+  assert "".join(line for (_, line) in lines) == \
+    "".join("." if pool.IsFree(str(addr)) else "X" for addr in pool.network)
+
+  # huge prefixes are generated lazily
+  lines = pool.IterMap(pool.network6)
+  assert next(lines) == (0, "X" + "." * 63)
+  assert next(lines) == (64, ".X" + "." * 62)
+
+
+def test_map_too_large():
+  for (subnet, subnet6, small, small6) in [
+      ("10.0.0.0/15", "2001:db8::/64", False, False),
+      ("10.0.0.0/16", "2001:db8::/111", True, False),
+      ("10.0.0.0/8", "2001:db8::/112", False, True),
+      ]:
+    pool = _InitPool(subnet, subnet6=subnet6)
+    assert (pool.GetMap(pool.network) is not None) == small
+    assert (pool.GetMap(pool.network6) is not None) == small6
+
+
+@pytest.mark.parametrize("value, expected", [
+  ("192.0.2.1", ("192.0.2.1", "192.0.2.1")),
+  ("192.0.2.1-192.0.2.9", ("192.0.2.1", "192.0.2.9")),
+  ("192.0.2.1-192.0.2.1", ("192.0.2.1", "192.0.2.1")),
+  ("2001:db8::1-2001:db8::ff", ("2001:db8::1", "2001:db8::ff")),
+  ("192.0.2.9-192.0.2.1", None),
+  ("192.0.2.1-2001:db8::1", None),
+  ("192.0.2.1-192.0.2.2-192.0.2.3", None),
+  ("192.0.2.1-", None),
+  ("-192.0.2.1", None),
+  ("192.0.2.1-9", None),
+  ("", None),
+])
+def test_parse_ip_range(value, expected):
+  if expected is None:
+    with pytest.raises(errors.AddressPoolError):
+      network.ParseIpRange(value)
+  else:
+    assert tuple(map(str, network.ParseIpRange(value))) == expected
+  assert ht.TIPAddressRange(value) == (expected is not None)
+
+
+def test_reserve_range_skips_system_reservations():
+  pool = _InitPool("192.0.2.0/24", gateway="192.0.2.5")
+  pool.Reserve("192.0.2.0-192.0.2.9")
+  assert pool.GetExternalReservations() == ["192.0.2.1-192.0.2.4",
+                                            "192.0.2.6-192.0.2.9"]
+  pool.Reserve("192.0.2.200-192.0.2.255")
+  assert pool.GenerateFree() == "192.0.2.10"
+  assert pool.GetFreeCount() == 190
+
+  # the gateway becomes free with the setting
+  pool.net.gateway = None
+  pool = network.AddressPool(pool.net)
+  assert pool.IsFree("192.0.2.5")
+
+
+def test_reserve_range_overlapping():
+  pool = _InitPool("192.0.2.0/24")
+  pool.Reserve("192.0.2.10-192.0.2.20")
+  pool.Reserve("192.0.2.15-192.0.2.30")
+  pool.Reserve("192.0.2.12-192.0.2.14")
+  assert pool.GetExternalReservations() == ["192.0.2.10-192.0.2.30"]
+
+
+def test_reserve_range_used():
+  pool = _InitPool("192.0.2.0/24", used=["192.0.2.15"])
+  with pytest.raises(errors.AddressPoolError, match="192.0.2.15 is used"):
+    pool.Reserve("192.0.2.10-192.0.2.20")
+  assert pool.GetExternalReservations() == []
+
+
+@pytest.mark.parametrize("value", [
+  "192.0.2.250-192.0.3.5",
+  "198.51.100.1-198.51.100.5",
+])
+def test_range_outside_network(value):
+  pool = _InitPool("192.0.2.0/24")
+  with pytest.raises(errors.AddressPoolError, match="not inside the network"):
+    pool.Reserve(value)
+  with pytest.raises(errors.AddressPoolError, match="not inside the network"):
+    pool.Release(value)
+
+
+def test_release_range():
+  pool = _InitPool("192.0.2.0/24")
+  pool.Reserve("192.0.2.16-192.0.2.31")
+  pool.Release("192.0.2.20-192.0.2.23")
+  assert pool.GetExternalReservations() == ["192.0.2.16-192.0.2.19",
+                                            "192.0.2.24-192.0.2.31"]
+  with pytest.raises(errors.AddressPoolError, match="not reserved"):
+    pool.Release("192.0.2.20-192.0.2.23")
+  # spans several ranges, a gap and the broadcast address
+  pool.Release("192.0.2.18-192.0.2.255")
+  assert pool.GetExternalReservations() == ["192.0.2.16-192.0.2.17"]
+
+
+def test_huge_ipv6_range():
+  pool = _InitPool(subnet6="2001:db8::/64", used=["2001:db8::ff:5"])
+  pool.Reserve("2001:db8::1:0:0-2001:db8::ffff:ffff:ffff:ffff")
+  assert pool.GetFreeCount() == 2 ** 32 - 2
+  pool.Release("2001:db8::-2001:db8::ffff:ffff:ffff:ffff")
+  assert pool.net.reserved_ranges == []
+
+
+def test_check_addresses_in_network():
+  net = objects.Network(name="net", network6="2001:db8::/64",
+                        reserved_ranges=[["2001:db8::5", "2001:db8::5",
+                                          constants.RESERVATION_EXTERN]])
+  network.AddressPool(net, used=["2001:db8::6"]).CheckAddressesInNetwork()
+
+  net.network6 = "2001:db8:1::/64"
+  pool = network.AddressPool(net, used=[])
+  with pytest.raises(errors.AddressPoolError):
+    pool.CheckAddressesInNetwork()
+
+  net.reserved_ranges = []
+  pool = network.AddressPool(net, used=["2001:db8::6"])
+  with pytest.raises(errors.AddressPoolError):
+    pool.CheckAddressesInNetwork()
+
+
+def test_get_used_addresses():
+  def _Inst(*nics):
+    return objects.Instance(nics=[objects.NIC(network=net, ip=ip)
+                                  for (net, ip) in nics])
+  instances = [
+    _Inst(("net1", "192.0.2.1"), ("net2", "192.0.2.2")),
+    _Inst(("net1", None), (None, "192.0.2.3"), ("net1", "2001:db8::1")),
+    ]
+  assert network.GetUsedAddresses("net1", instances) == ["192.0.2.1",
+                                                         "2001:db8::1"]

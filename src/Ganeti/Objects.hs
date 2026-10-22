@@ -87,7 +87,7 @@ module Ganeti.Objects
   , TagSet(..) -- re-exported from THH
   , emptyTagSet -- re-exported from THH
   , Network(..)
-  , AddressPool(..)
+  , ReservedRange(..)
   , Ip4Address()
   , mkIp4Address
   , Ip4Network()
@@ -104,12 +104,13 @@ module Ganeti.Objects
   , module Ganeti.PartialParams
   , module Ganeti.Objects.Disk
   , module Ganeti.Objects.Instance
+  , module Ganeti.Objects.IpAddress
   ) where
 
 import Control.Arrow (first)
 import Control.Monad.State
 import Control.Monad.Fail (MonadFail)
-import Control.Monad (liftM)
+import Control.Monad (when)
 import qualified Data.ByteString.UTF8 as UTF8
 import Data.List (foldl', intercalate)
 import Data.Maybe
@@ -127,10 +128,10 @@ import qualified AutoConf
 import qualified Ganeti.Constants as C
 import qualified Ganeti.ConstantUtils as ConstantUtils
 import Ganeti.JSON (DictObject(..), Container, emptyContainer, GenericContainer)
-import Ganeti.Objects.BitArray (BitArray)
 import Ganeti.Objects.Disk
 import Ganeti.Objects.Nic
 import Ganeti.Objects.Instance
+import Ganeti.Objects.IpAddress
 import Ganeti.Query.Language
 import Ganeti.PartialParams
 import Ganeti.Types
@@ -223,26 +224,28 @@ instance JSON Ip4Network where
       _ -> fail $ "Can't parse IPv4 network from string " ++ fromJSString s
   readJSON v = fail $ "Invalid JSON value " ++ show v ++ " for an IPv4 network"
 
--- ** Address pools
+-- ** Reserved ranges
 
--- | Currently address pools just wrap a reservation 'BitArray'.
---
--- In future, 'Network' might be extended to include several address pools
--- and address pools might include their own ranges of addresses.
-newtype AddressPool = AddressPool { apReservations :: BitArray }
+-- | An inclusive range of reserved addresses of a network.
+data ReservedRange = ReservedRange { rrStart :: IpAddress
+                                   , rrEnd :: IpAddress
+                                   , rrKind :: ReservationKind
+                                   }
   deriving (Eq, Ord, Show)
 
-instance JSON AddressPool where
-  showJSON = showJSON . apReservations
-  readJSON = liftM AddressPool . readJSON
+-- | Reserved ranges are serialized as @[start, end, kind]@.
+instance JSON ReservedRange where
+  showJSON (ReservedRange start end kind) = showJSON (start, end, kind)
+  readJSON v = do
+    (start, end, kind) <- readJSON v
+    when (ipVersion start /= ipVersion end || start > end) . fail $
+      "Invalid reserved range " ++ show start ++ " - " ++ show end
+    return $ ReservedRange start end kind
 
 -- ** Ganeti \"network\" config object.
 
 -- FIXME: Not all types might be correct here, since they
 -- haven't been exhaustively deduced from the python code yet.
---
--- FIXME: When parsing, check that the ext_reservations and reservations
--- have the same length
 $(buildObject "Network" "network" $
   [ simpleField "name"             [t| NonEmptyString |]
   , optionalField $
@@ -255,10 +258,8 @@ $(buildObject "Network" "network" $
     simpleField "gateway"          [t| Ip4Address |]
   , optionalField $
     simpleField "gateway6"         [t| String |]
-  , optionalField $
-    simpleField "reservations"     [t| AddressPool |]
-  , optionalField $
-    simpleField "ext_reservations" [t| AddressPool |]
+  , defaultField [| [] |] $
+    simpleField "reserved_ranges"  [t| [ReservedRange] |]
   ]
   ++ uuidFields
   ++ timeStampFields

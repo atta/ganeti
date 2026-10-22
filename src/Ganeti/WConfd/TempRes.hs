@@ -58,13 +58,11 @@ module Ganeti.WConfd.TempRes
   , reserveMAC
   , generateDRBDSecret
   , reserveLV
-  , IPv4ResAction(..)
-  , IPv4Reservation(..)
+  , IPResAction(..)
+  , IPReservation(..)
   , reserveIp
   , releaseIp
   , generateIp
-  , commitReleaseIp
-  , commitReservedIps
   , listReservedIps
   , dropAllReservations
   , isReserved
@@ -98,10 +96,8 @@ import qualified Ganeti.JSON as J
 import Ganeti.Lens
 import qualified Ganeti.Network as N
 import Ganeti.Locking.Locks (ClientId)
-import Ganeti.Logging
 import Ganeti.Objects
 import Ganeti.THH
-import Ganeti.Objects.Lens (configNetworksL)
 import Ganeti.Utils
 import Ganeti.Utils.Monad
 import Ganeti.Utils.Random
@@ -129,32 +125,32 @@ type DRBDMap' = Map NodeUUID (Map DRBDMinor [DiskUUID])
 
 -- * The state data structure
 
--- | Types of IPv4 reservation actions.
-data IPv4ResAction = IPv4Reserve | IPv4Release
+-- | Types of IP reservation actions.
+data IPResAction = IPReserve | IPRelease
   deriving (Eq, Ord, Show, Bounded, Enum)
 
-instance J.JSON IPv4ResAction where
-  showJSON IPv4Reserve = J.JSString . J.toJSString $ C.reserveAction
-  showJSON IPv4Release = J.JSString . J.toJSString $ C.releaseAction
+instance J.JSON IPResAction where
+  showJSON IPReserve = J.JSString . J.toJSString $ C.reserveAction
+  showJSON IPRelease = J.JSString . J.toJSString $ C.releaseAction
   readJSON = J.readEitherString
              >=> \s -> case () of
-                    _ | s == C.reserveAction -> return IPv4Reserve
-                      | s == C.releaseAction -> return IPv4Release
+                    _ | s == C.reserveAction -> return IPReserve
+                      | s == C.releaseAction -> return IPRelease
                       | otherwise -> fail $ "Invalid IP reservation action: "
                                            ++ s
 
--- | The values stored in the IPv4 reservation table.
-data IPv4Reservation = IPv4Res
-  { ipv4ResAction :: IPv4ResAction
-  , ipv4ResNetwork :: NetworkUUID
-  , ipv4ResAddr :: Ip4Address
+-- | The values stored in the IP reservation table.
+data IPReservation = IPRes
+  { ipResAction :: IPResAction
+  , ipResNetwork :: NetworkUUID
+  , ipResAddr :: IpAddress
   } deriving (Eq, Ord, Show)
 
-instance J.JSON IPv4Reservation where
+instance J.JSON IPReservation where
   -- Notice that addr and net are in a different order, to be compatible
   -- with the original Python representation (while it's used).
-  showJSON (IPv4Res a net addr) = J.showJSON (a, addr, net)
-  readJSON = fmap (\(a, addr, net) -> IPv4Res a net addr) . J.readJSON
+  showJSON (IPRes a net addr) = J.showJSON (a, addr, net)
+  readJSON = fmap (\(a, addr, net) -> IPRes a net addr) . J.readJSON
 
 -- | A polymorphic data structure for managing temporary resources assigned
 -- to jobs.
@@ -182,7 +178,8 @@ $(buildObject "TempResState" "trs"
   , simpleField "mACs"             [t| TempRes ClientId MAC |]
   , simpleField "dRBDSecrets"      [t| TempRes ClientId DRBDSecret |]
   , simpleField "lVs"              [t| TempRes ClientId LogicalVolume |]
-  , simpleField "iPv4s"            [t| TempRes ClientId IPv4Reservation |]
+  -- the field name is kept from the time only IPv4 addresses were supported
+  , simpleField "iPv4s"            [t| TempRes ClientId IPReservation |]
   ])
 
 emptyTempResState :: TempResState
@@ -422,88 +419,57 @@ reserveLV jobId lv cd = do
     $ resError "MAC already in use"
   modifyM $ traverseOf trsLVsL (reserve jobId lv)
 
--- ** IPv4 addresses
+-- ** IP addresses
 
--- | Lists all IPv4 addresses reserved for a given network.
-usedIPv4Addrs :: NetworkUUID -> S.Set IPv4Reservation -> S.Set Ip4Address
-usedIPv4Addrs netuuid =
-  S.map ipv4ResAddr . S.filter ((== netuuid) . ipv4ResNetwork)
+-- | Lists all IP addresses reserved for a given network.
+usedIPAddrs :: NetworkUUID -> S.Set IPReservation -> S.Set IpAddress
+usedIPAddrs netuuid =
+  S.map ipResAddr . S.filter ((== netuuid) . ipResNetwork)
 
--- | Reserve a given IPv4 address for use by an instance.
+-- | Reserve a given IP address for use by an instance.
 reserveIp
   :: (MonadError GanetiException m, MonadState TempResState m, Functor m)
-  => ClientId -> NetworkUUID -> Ip4Address
+  => ClientId -> NetworkUUID -> IpAddress
   -> Bool -- ^ whether to check externally reserved IPs
   -> ConfigData -> m ()
 reserveIp jobId netuuid addr checkExt cd = toResError $ do
     net <- lookupNetwork cd netuuid
-    isres <- N.isReserved N.PoolInstances addr net
-    when isres . resError $ "IP address already in use"
-    when checkExt $ do
-      isextres <- N.isReserved N.PoolExt addr net
-      when isextres . resError $ "IP is externally reserved"
-    let action = IPv4Res IPv4Reserve netuuid addr
+    unless (N.inNetwork net addr) . resError $
+      "IP address " ++ show addr ++ " not in network"
+    when (addr `S.member` N.usedAddresses cd (UTF8.toString netuuid))
+      . resError $ "IP address already in use"
+    when (checkExt && (addr `S.member` N.systemReservations net
+                       || isJust (N.reservationKind net addr)))
+      . resError $ "IP is externally reserved"
+    let action = IPRes IPReserve netuuid addr
     modifyM $ traverseOf trsIPv4sL (reserve jobId action)
 
 -- | Give a specific IP address back to an IP pool.
--- The IP address is returned to the IP pool designated by network id
--- and marked as reserved.
+--
+-- As the usage of addresses is derived from the NICs, the address becomes
+-- free as soon as the NIC using it is changed in the configuration. Until
+-- the job finishes, the address is kept reserved.
 releaseIp
   :: (MonadError GanetiException m, MonadState TempResState m, Functor m)
-  => ClientId -> NetworkUUID -> Ip4Address -> m ()
+  => ClientId -> NetworkUUID -> IpAddress -> m ()
 releaseIp jobId netuuid addr =
-  let action = IPv4Res { ipv4ResAction = IPv4Release
-                       , ipv4ResNetwork = netuuid
-                       , ipv4ResAddr = addr }
+  let action = IPRes { ipResAction = IPRelease
+                     , ipResNetwork = netuuid
+                     , ipResAddr = addr }
   in modifyM $ traverseOf trsIPv4sL (reserve jobId action)
 
--- Find a free IPv4 address for an instance and reserve it.
+-- Find a free IP address for an instance and reserve it.
 generateIp
   :: (MonadError GanetiException m, MonadState TempResState m, Functor m)
-  => ClientId -> NetworkUUID -> ConfigData -> m Ip4Address
+  => ClientId -> NetworkUUID -> ConfigData -> m IpAddress
 generateIp jobId netuuid cd = toResError $ do
     net <- lookupNetwork cd netuuid
-    let f res = do
-          let ips = usedIPv4Addrs netuuid res
-          addr <- N.findFree (`S.notMember` ips) net
+    let used = N.usedAddresses cd (UTF8.toString netuuid)
+        f res = do
+          let ips = usedIPAddrs netuuid res `S.union` used
           maybe (resError "Cannot generate IP. Network is full")
-                (return . IPv4Res IPv4Reserve netuuid) addr
-    liftM ipv4ResAddr . stateM $ traverseOf2 trsIPv4sL (withReserved jobId f)
+                (return . IPRes IPReserve netuuid) $ N.findFree ips net
+    liftM ipResAddr . stateM $ traverseOf2 trsIPv4sL (withReserved jobId f)
 
--- | Commit a reserved/released IP address to an IP pool.
--- The IP address is taken from the network's IP pool and marked as
--- reserved/free for instances.
-commitIp
-  :: (MonadError GanetiException m, Functor m)
-  => IPv4Reservation -> ConfigData -> m ConfigData
-commitIp (IPv4Res actType netuuid addr) cd = toResError $ do
-    let call = case actType of
-                IPv4Reserve -> N.reserve
-                IPv4Release -> N.release
-        f Nothing = resError $ "Network '" ++ show netuuid ++ "' not found"
-        f (Just net) = Just `liftM` call N.PoolInstances addr net
-    traverseOf (configNetworksL . J.alterContainerL netuuid) f cd
-
--- | Immediately release an IP address, without using the reservations pool.
-commitReleaseIp
-  :: (MonadError GanetiException m, Functor m)
-  => NetworkUUID -> Ip4Address -> ConfigData -> m ConfigData
-commitReleaseIp netuuid addr =
-  commitIp (IPv4Res IPv4Release netuuid addr)
-
--- | Commit all reserved/released IP address to an IP pool.
--- The IP addresses are taken from the network's IP pool and marked as
--- reserved/free for instances.
---
--- Note that the reservations are kept, they are supposed to be cleaned
--- when a job finishes.
-commitReservedIps
-  :: (MonadError GanetiException m, Functor m, MonadLog m)
-  => ClientId -> TempResState -> ConfigData -> m ConfigData
-commitReservedIps jobId tr cd = do
-  let res = reservedFor jobId (trsIPv4s tr)
-  logDebug $ "Commiting reservations: " ++ show res
-  F.foldrM commitIp cd res
-
-listReservedIps :: ClientId -> TempResState -> S.Set IPv4Reservation
+listReservedIps :: ClientId -> TempResState -> S.Set IPReservation
 listReservedIps jobid = reservedFor jobid . trsIPv4s

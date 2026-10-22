@@ -2855,7 +2855,10 @@ _NETWORK_STATS_FIELDS = {
   "free_count": ("FreeCount", QFT_NUMBER, 0, "Number of available addresses"),
   "reserved_count":
     ("ReservedCount", QFT_NUMBER, 0, "Number of reserved addresses"),
-  "map": ("Map", QFT_TEXT, 0, "Actual mapping"),
+  "map": ("Map", QFT_TEXT, 0,
+          "Usage map of the IPv4 subnet, unavailable for large subnets"),
+  "map6": ("IPv6Map", QFT_TEXT, 0,
+           "Usage map of the IPv6 subnet, unavailable for large subnets"),
   "external_reservations":
     ("ExternalReservations", QFT_TEXT, 0, "External reservations"),
   }

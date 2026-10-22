@@ -115,10 +115,13 @@ class LUNetworkAdd(LogicalUnit):
     self.add_locks[locking.LEVEL_NETWORK] = self.network_uuid
 
   def CheckPrereq(self):
-    if self.op.network is None and (self.op.gateway or
-                                    self.op.add_reserved_ips):
-      raise errors.OpPrereqError("A gateway or reserved IP addresses require"
-                                 " an IPv4 subnet (--network)",
+    if self.op.network is None and self.op.gateway:
+      raise errors.OpPrereqError("A gateway requires an IPv4 subnet"
+                                 " (--network)", errors.ECODE_INVAL)
+    if (self.op.network is None and self.op.network6 is None and
+        self.op.add_reserved_ips):
+      raise errors.OpPrereqError("Reserved IP addresses require a subnet"
+                                 " (--network or --network6)",
                                  errors.ECODE_INVAL)
 
     try:
@@ -176,7 +179,7 @@ class LUNetworkAdd(LogicalUnit):
         for ip in [node.primary_ip, node.secondary_ip]:
           try:
             if pool.Contains(ip):
-              pool.Reserve(ip, external=True)
+              pool.Reserve(ip)
               self.LogInfo("Reserved IP address of node '%s' (%s)",
                            node.name, ip)
           except errors.AddressPoolError as err:
@@ -186,7 +189,7 @@ class LUNetworkAdd(LogicalUnit):
       master_ip = self.cfg.GetClusterInfo().master_ip
       try:
         if pool.Contains(master_ip):
-          pool.Reserve(master_ip, external=True)
+          pool.Reserve(master_ip)
           self.LogInfo("Reserved cluster master IP address (%s)", master_ip)
       except errors.AddressPoolError as err:
         self.LogWarning("Cannot reserve cluster master IP address (%s): %s",
@@ -195,7 +198,7 @@ class LUNetworkAdd(LogicalUnit):
     if self.op.add_reserved_ips:
       for ip in self.op.add_reserved_ips:
         try:
-          pool.Reserve(ip, external=True)
+          pool.Reserve(ip)
         except errors.AddressPoolError as err:
           raise errors.OpExecError("Cannot reserve IP address '%s': %s" %
                                    (ip, err))
@@ -369,23 +372,11 @@ class LUNetworkSetParams(LogicalUnit):
     self.gateway6 = self.network.gateway6
     self.tags = self.network.tags
 
-    self.pool = network.AddressPool(self.network)
-
     if self.op.gateway:
       if self.op.gateway == constants.VALUE_NONE:
         self.gateway = None
       else:
         self.gateway = self.op.gateway
-        try:
-          self.pool.CheckGateway(self.gateway)
-        except errors.AddressPoolError as err:
-          raise errors.OpPrereqError("Invalid gateway: %s" % err,
-                                     errors.ECODE_INVAL)
-        if (self.pool.Contains(self.gateway) and
-            self.pool.IsReserved(self.gateway)):
-          raise errors.OpPrereqError("Gateway IP address '%s' is already"
-                                     " reserved" % self.gateway,
-                                     errors.ECODE_STATE)
 
     if self.op.mac_prefix:
       if self.op.mac_prefix == constants.VALUE_NONE:
@@ -406,15 +397,30 @@ class LUNetworkSetParams(LogicalUnit):
       else:
         self.network6 = self.op.network6
 
-    if self.op.gateway6 or self.op.network6:
-      new_net = self.network.Copy()
-      new_net.network6 = self.network6
-      new_net.gateway6 = self.gateway6
-      try:
-        network.AddressPool(new_net).CheckGateway6()
-      except (errors.AddressPoolError, ValueError) as err:
-        raise errors.OpPrereqError("Invalid IPv6 parameters: %s" % err,
-                                   errors.ECODE_INVAL)
+    # Check the network as it will be after the modification against the
+    # addresses used by instances
+    self.used = network.GetUsedAddresses(
+      self.network_uuid, self.cfg.GetAllInstancesInfo().values())
+    new_net = self.network.Copy()
+    new_net.gateway = self.gateway
+    new_net.network6 = self.network6
+    new_net.gateway6 = self.gateway6
+    try:
+      pool = network.AddressPool(new_net, used=self.used)
+      if self.op.gateway and self.gateway is not None:
+        pool.CheckGateway(self.gateway)
+      if self.op.gateway6 or self.op.network6:
+        pool.CheckGateway6()
+      pool.CheckAddressesInNetwork()
+    except errors.AddressPoolError as err:
+      raise errors.OpPrereqError("Invalid network parameters: %s" % err,
+                                 errors.ECODE_INVAL)
+
+    if (self.op.gateway and self.gateway is not None and
+        pool.Contains(self.gateway) and pool.IsUsed(self.gateway)):
+      raise errors.OpPrereqError("Gateway IP address '%s' is used by an"
+                                 " instance" % self.gateway,
+                                 errors.ECODE_STATE)
 
   def BuildHooksEnv(self):
     """Build hooks env.
@@ -442,35 +448,11 @@ class LUNetworkSetParams(LogicalUnit):
     """Modifies the network.
 
     """
-    #TODO: reserve/release via temporary reservation manager
-    #      extend cfg.ReserveIp/ReleaseIp with the external flag
     if self.op.gateway:
       if self.gateway == self.network.gateway:
         self.LogWarning("Gateway is already %s", self.gateway)
       else:
-        # an off-network gateway (only allowed for /32) is not reserved
-        if self.pool.Contains(self.gateway):
-          self.pool.Reserve(self.gateway, external=True)
-        if self.pool.Contains(self.network.gateway):
-          self.pool.Release(self.network.gateway, external=True)
         self.network.gateway = self.gateway
-
-    if self.op.add_reserved_ips:
-      for ip in self.op.add_reserved_ips:
-        try:
-          self.pool.Reserve(ip, external=True)
-        except errors.AddressPoolError as err:
-          self.LogWarning("Cannot reserve IP address %s: %s", ip, err)
-
-    if self.op.remove_reserved_ips:
-      for ip in self.op.remove_reserved_ips:
-        if ip == self.network.gateway:
-          self.LogWarning("Cannot unreserve Gateway's IP")
-          continue
-        try:
-          self.pool.Release(ip, external=True)
-        except errors.AddressPoolError as err:
-          self.LogWarning("Cannot release IP address %s: %s", ip, err)
 
     if self.op.mac_prefix:
       self.network.mac_prefix = self.mac_prefix
@@ -481,7 +463,23 @@ class LUNetworkSetParams(LogicalUnit):
     if self.op.gateway6:
       self.network.gateway6 = self.gateway6
 
-    self.pool.Validate()
+    pool = network.AddressPool(self.network, used=self.used)
+
+    if self.op.add_reserved_ips:
+      for ip in self.op.add_reserved_ips:
+        try:
+          pool.Reserve(ip)
+        except errors.AddressPoolError as err:
+          self.LogWarning("Cannot reserve IP address %s: %s", ip, err)
+
+    if self.op.remove_reserved_ips:
+      for ip in self.op.remove_reserved_ips:
+        try:
+          pool.Release(ip)
+        except errors.AddressPoolError as err:
+          self.LogWarning("Cannot release IP address %s: %s", ip, err)
+
+    pool.Validate()
 
     self.cfg.Update(self.network, feedback_fn)
 

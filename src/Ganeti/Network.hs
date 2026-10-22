@@ -1,9 +1,8 @@
-{-# LANGUAGE Rank2Types #-}
-
 {-| Implementation of the Ganeti network objects.
 
-This is does not (yet) cover all methods that are provided in the
-corresponding python implementation (network.py).
+Networks don't store which of their addresses are in use. The usage is
+derived from the NICs referencing a network, its reserved ranges and the
+addresses that are implicitly reserved (see 'systemReservations').
 
 -}
 
@@ -38,216 +37,165 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 -}
 
 module Ganeti.Network
-  ( PoolPart(..)
-  , netIpv4NumHosts
-  , ip4BaseAddr
-  , getReservedCount
-  , getFreeCount
-  , isFull
-  , getMap
-  , isReserved
-  , reserve
-  , release
+  ( networkPrefixes
+  , inNetwork
+  , systemReservations
+  , reservationKind
+  , usedAddresses
+  , isFree
   , findFree
-  , allReservations
-  , reservations
-  , extReservations
+  , getFreeCount
+  , getReservedCount
+  , getMap
+  , getMap6
   ) where
 
-import Control.Monad
-import Control.Monad.Except
-import Control.Monad.State
-import Data.Bits ((.&.))
-import Data.Function (on)
+import Data.List (sortOn)
+import Data.Maybe (catMaybes, isJust, listToMaybe)
+import qualified Data.Map as Map
+import qualified Data.Set as S
 
-import Ganeti.BasicTypes
 import qualified Ganeti.Constants as C
-import Ganeti.Lens
+import Ganeti.JSON (fromContainer)
 import Ganeti.Objects
-import Ganeti.Objects.Lens
-import qualified Ganeti.Objects.BitArray as BA
-import Ganeti.Types (fromNonEmpty)
+import Ganeti.Types (ReservationKind)
 
-ip4BaseAddr :: Ip4Network -> Ip4Address
-ip4BaseAddr net =
-  let m = ip4netMask net
-      mask = 2^(32 :: Integer) - 2^(32 - m)
-  in ip4AddressFromNumber .  (.&.) mask . ip4AddressToNumber $ ip4netAddr net
+-- * Prefixes
 
-ipv4NumHosts :: (Integral n) => n -> Integer
-ipv4NumHosts mask = 2^(32 - mask)
+-- | The IPv4 prefix of a network.
+ipv4Prefix :: Network -> Maybe IpNetwork
+ipv4Prefix net = do
+  n <- networkNetwork net
+  addr <- mkIpAddress IPv4 . ip4AddressToNumber $ ip4netAddr n
+  mkIpNetwork addr (fromIntegral $ ip4netMask n)
 
-ipv4NetworkMinNumHosts :: Integer
-ipv4NetworkMinNumHosts = ipv4NumHosts C.ipv4NetworkMinSize
+-- | The IPv6 prefix of a network.
+ipv6Prefix :: Network -> Maybe IpNetwork
+ipv6Prefix net = networkNetwork6 net >>= readIpNetwork
 
-ipv4NetworkMaxNumHosts :: Integer
-ipv4NetworkMaxNumHosts = ipv4NumHosts C.ipv4NetworkMaxSize
+-- | The prefixes of a network, IPv4 first.
+networkPrefixes :: Network -> [IpNetwork]
+networkPrefixes net = catMaybes [ipv4Prefix net, ipv6Prefix net]
 
-data PoolPart = PoolInstances | PoolExt
+-- | Checks whether an address is inside one of the prefixes of a network.
+inNetwork :: Network -> IpAddress -> Bool
+inNetwork net addr = any (`ipNetContains` addr) $ networkPrefixes net
 
-addressPoolIso :: Iso' AddressPool BA.BitArray
-addressPoolIso = iso apReservations AddressPool
+-- * Reservations
 
-poolLens :: PoolPart -> Lens' Network (Maybe AddressPool)
-poolLens PoolInstances = networkReservationsL
-poolLens PoolExt = networkExtReservationsL
+-- | The addresses of a network that are implicitly reserved: the system
+-- reservations of its prefixes and its gateways, if they are inside
+-- them.
+systemReservations :: Network -> S.Set IpAddress
+systemReservations net =
+  let gateways = catMaybes
+        [ networkGateway net >>= mkIpAddress IPv4 . ip4AddressToNumber
+        , networkGateway6 net >>= readIpAddress ]
+  in S.fromList $ concatMap ipNetSystemReservations (networkPrefixes net)
+                  ++ filter (inNetwork net) gateways
 
-poolArrayLens :: PoolPart -> Lens' Network (Maybe BA.BitArray)
-poolArrayLens part = poolLens part . mapping addressPoolIso
+-- | The kind of the reserved range an address is in, if any.
+reservationKind :: Network -> IpAddress -> Maybe ReservationKind
+reservationKind net addr =
+  listToMaybe [ rrKind r | r <- networkReservedRanges net
+                         , rrStart r <= addr && addr <= rrEnd r ]
 
--- | The number of addresses in the IPv4 subnet of a network, 0 if the
--- network has no IPv4 subnet.
-netIpv4NumHosts :: Network -> Integer
-netIpv4NumHosts = maybe 0 (ipv4NumHosts . ip4netMask) . networkNetwork
+-- | The addresses of a network used by NICs.
+usedAddresses :: ConfigData -> String -> S.Set IpAddress
+usedAddresses cfg netUuid =
+  S.fromList
+    [ addr | inst <- Map.elems . fromContainer $ configInstances cfg
+           , nic <- instNics inst
+           , nicNetwork nic == Just netUuid
+           , Just addr <- [nicIp nic >>= readIpAddress] ]
 
--- | Returns the IPv4 subnet of a network.
--- Fails if the network has no IPv4 subnet.
-netIpv4Subnet :: (MonadError e m, Error e) => Network -> m Ip4Network
-netIpv4Subnet net =
-  maybe (failError $ "Network '" ++ fromNonEmpty (networkName net)
-                     ++ "' has no IPv4 subnet")
-        return $ networkNetwork net
+-- | Checks whether an address is free, given the set of used addresses.
+isFree :: S.Set IpAddress -> Network -> IpAddress -> Bool
+isFree used net addr =
+  inNetwork net addr
+  && not (addr `S.member` systemReservations net)
+  && not (isJust $ reservationKind net addr)
+  && not (addr `S.member` used)
 
--- | Creates a new bit array pool of the appropriate size
-newPoolArray :: (MonadError e m, Error e) => Network -> m BA.BitArray
-newPoolArray net = do
-  _ <- netIpv4Subnet net
-  let numhosts = netIpv4NumHosts net
-  when (numhosts > ipv4NetworkMaxNumHosts) . failError $
-    "A big network with " ++ show numhosts ++ " host(s) is currently"
-    ++ " not supported, please specify at most a /"
-    ++ show C.ipv4NetworkMaxSize ++ " network"
-  when (numhosts < ipv4NetworkMinNumHosts) . failError $
-    "A network with only " ++ show numhosts ++ " host(s) is too small,"
-    ++ " please specify at least a /"
-    ++ show C.ipv4NetworkMinSize ++ " network"
-  return $ BA.zeroes (fromInteger numhosts)
+-- | Returns the lowest free address of the network, taken from its IPv4
+-- prefix, or its IPv6 prefix if it has no IPv4 one.
+--
+-- Reserved ranges are skipped as a whole, so this is linear in the number
+-- of used addresses and ranges, not in the size of the prefix.
+findFree :: S.Set IpAddress -> Network -> Maybe IpAddress
+findFree used net = do
+  prefix <- listToMaybe $ networkPrefixes net
+  let sysres = systemReservations net
+      ranges = sortOn rrStart
+               . filter ((== ipNetVersion prefix) . ipVersion . rrStart)
+               $ networkReservedRanges net
+      lastAddr = ipNetLast prefix
+      go a rs
+        | a > lastAddr = Nothing
+        | (r:rs') <- rs, rrEnd r < a = go a rs'
+        | (r:_) <- rs, rrStart r <= a = go (ipAddressSucc $ rrEnd r) rs
+        | a `S.member` sysres || a `S.member` used = go (ipAddressSucc a) rs
+        | otherwise = Just a
+  go (ipNetFirst prefix) ranges
 
--- | Creates a new bit array pool of the appropriate size
-newPool :: (MonadError e m, Error e) => Network -> m AddressPool
-newPool = liftM AddressPool . newPoolArray
+-- * Statistics
 
--- | A helper function that creates a bit array pool, of it's missing.
-orNewPool :: (MonadError e m, Error e)
-          => Network -> Maybe AddressPool -> m AddressPool
-orNewPool net = maybe (newPool net) return
+-- | The number of addresses of a prefix of a network that aren't free.
+nonFreeCount :: S.Set IpAddress -> Network -> IpNetwork -> Integer
+nonFreeCount used net prefix =
+  let lo = ipNetFirst prefix
+      hi = ipNetLast prefix
+      inRanges = sum [ ipToInteger (min hi $ rrEnd r)
+                       - ipToInteger (max lo $ rrStart r) + 1
+                     | r <- networkReservedRanges net
+                     , ipVersion (rrStart r) == ipNetVersion prefix
+                     , rrStart r <= hi && rrEnd r >= lo ]
+      single a = ipNetContains prefix a && not (isJust $ reservationKind net a)
+      singles = S.filter single $ systemReservations net `S.union` used
+  in inRanges + toInteger (S.size singles)
 
-withPool :: (MonadError e m, Error e)
-         => PoolPart -> (Network -> BA.BitArray -> m (a, BA.BitArray))
-         -> StateT Network m a
-withPool part f = StateT $ \n -> mapMOf2 (poolLens part) (f' n) n
+-- | The number of free addresses of a network.
+getFreeCount :: S.Set IpAddress -> Network -> Integer
+getFreeCount used net =
+  sum [ ipNetSize p - nonFreeCount used net p | p <- networkPrefixes net ]
+
+-- | The number of addresses of a network that aren't free.
+getReservedCount :: S.Set IpAddress -> Network -> Integer
+getReservedCount used net =
+  sum . map (nonFreeCount used net) $ networkPrefixes net
+
+-- | A textual representation of the occupation of a prefix, with one
+-- character per address. It is only computed for prefixes of at most
+-- 'C.networkMapMaxSize' addresses.
+prefixMap :: S.Set IpAddress -> Network -> IpNetwork -> Maybe String
+prefixMap used net prefix
+  | ipNetSize prefix > toInteger C.networkMapMaxSize = Nothing
+  | otherwise = Just . go (ipToInteger $ ipNetFirst prefix) $ sortOn fst taken
   where
-    f' net = liftM (over _2 Just)
-             . mapMOf2 addressPoolIso (f net)
-             <=< orNewPool net
+    lastAddr = ipToInteger $ ipNetLast prefix
+    sameVersion = (== ipNetVersion prefix) . ipVersion
+    taken = [ (ipToInteger $ rrStart r, ipToInteger $ rrEnd r)
+            | r <- networkReservedRanges net, sameVersion $ rrStart r ]
+            ++ [ (ipToInteger a, ipToInteger a)
+               | a <- S.toList $ systemReservations net `S.union` used
+               , sameVersion a ]
+    chars c n = replicate (fromInteger n) c
+    -- the addresses starting at cur, given the taken ranges in order
+    go cur [] = chars '.' (lastAddr - cur + 1)
+    go cur ((start, end):rest)
+      | cur > lastAddr = ""
+      | end < cur = go cur rest
+      | start > lastAddr = go cur []
+      | otherwise =
+          let start' = max cur start
+              end' = min lastAddr end
+          in chars '.' (start' - cur) ++ chars 'X' (end' - start' + 1)
+             ++ go (end' + 1) rest
 
-withPool_ :: (MonadError e m, Error e)
-          => PoolPart -> (Network -> BA.BitArray -> m BA.BitArray)
-          -> Network -> m Network
-withPool_ part f = execStateT $ withPool part ((liftM ((,) ()) .) . f)
+-- | The usage map of the IPv4 prefix of a network, see 'prefixMap'.
+getMap :: S.Set IpAddress -> Network -> Maybe String
+getMap used net = ipv4Prefix net >>= prefixMap used net
 
-readPool :: PoolPart -> Network -> Maybe BA.BitArray
-readPool part = view (poolArrayLens part)
-
-readPoolE :: (MonadError e m, Error e)
-          => PoolPart -> Network -> m BA.BitArray
-readPoolE part net =
-  liftM apReservations $ orNewPool net (view (poolLens part) net)
-
-readAllE :: (MonadError e m, Error e)
-         => Network -> m BA.BitArray
-readAllE net = do
-  let toRes = liftM apReservations . orNewPool net
-  res <- toRes $ networkReservations net
-  ext <- toRes $ networkExtReservations net
-  return $ res BA.-|- ext
-
-reservations :: Network -> Maybe BA.BitArray
-reservations = readPool PoolInstances
-
-extReservations :: Network -> Maybe BA.BitArray
-extReservations = readPool PoolExt
-
--- | Get a bit vector of all reservations (internal and external) combined.
-allReservations :: Network -> Maybe BA.BitArray
-allReservations a = (BA.-|-) `liftM` reservations a `ap` extReservations a
-
--- | Get the count of reserved addresses.
-getReservedCount :: Network -> Int
-getReservedCount = maybe 0 BA.count1 . allReservations
-
--- | Get the count of free addresses.
-getFreeCount :: Network -> Int
-getFreeCount = maybe 0 BA.count0 . allReservations
-
--- | Check whether the network is full.
-isFull :: Network -> Bool
-isFull = (0 ==) . getFreeCount
-
--- | Return a textual representation of the network's occupation status.
-getMap :: Network -> String
-getMap = maybe "" (BA.asString '.' 'X') . allReservations
-
--- * Functions used for manipulating the reservations
-
--- | Returns an address index wrt a network.
--- Fails if the address isn't in the network range.
-addrIndex :: (MonadError e m, Error e) => Ip4Address -> Network -> m Int
-addrIndex addr net = do
-  n <- netIpv4Subnet net
-  let i = on (-) ip4AddressToNumber addr (ip4BaseAddr n)
-  when ((i < 0) || (i >= ipv4NumHosts (ip4netMask n))) . failError
-    $ "Address '" ++ show addr ++ "' not in the network '" ++ show net ++ "'"
-  return $ fromInteger i
-
--- | Returns an address of a given index wrt a network.
--- Fails if the index isn't in the network range.
-addrAt :: (MonadError e m, Error e) => Int -> Network -> m Ip4Address
-addrAt i net = do
-  n <- netIpv4Subnet net
-  let i' = toInteger i
-  when ((i' < 0) || (i' >= ipv4NumHosts (ip4netMask n))) . failError
-    $ "Requested index " ++ show i
-      ++ " outside the range of network '" ++ show net ++ "'"
-  return $ ip4AddressFromNumber (ip4AddressToNumber (ip4BaseAddr n) + i')
-
--- | Checks if a given address is reserved.
--- Fails if the address isn't in the network range.
-isReserved :: (MonadError e m, Error e) =>
-              PoolPart -> Ip4Address -> Network -> m Bool
-isReserved part addr net =
-  (BA.!) `liftM` readPoolE part net `ap` addrIndex addr net
-
--- | Marks an address as used.
-reserve :: (MonadError e m, Error e) =>
-           PoolPart -> Ip4Address -> Network -> m Network
-reserve part addr =
-    withPool_ part $ \net ba -> do
-      idx <- addrIndex addr net
-      let addrs = show addr
-      when (ba BA.! idx) . failError $ case part of
-        PoolExt -> "IP " ++ addrs ++ " is already externally reserved"
-        PoolInstances -> "IP " ++ addrs ++ " is already used by an instance"
-      BA.setAt idx True ba
-
--- | Marks an address as unused.
-release :: (MonadError e m, Error e) =>
-           PoolPart -> Ip4Address -> Network -> m Network
-release part addr =
-    withPool_ part $ \net ba -> do
-      idx <- addrIndex addr net
-      let addrs = show addr
-      unless (ba BA.! idx) . failError $ case part of
-        PoolExt -> "IP " ++ addrs ++ " is not externally reserved"
-        PoolInstances -> "IP " ++ addrs ++ " is not used by an instance"
-      BA.setAt idx False ba
-
--- | Get the first free address in the network
--- that satisfies a given predicate.
-findFree :: (MonadError e m, Error e)
-         => (Ip4Address -> Bool) -> Network -> m (Maybe Ip4Address)
-findFree p net = readAllE net >>= BA.foldr f (return Nothing)
-  where
-    addrAtEither = addrAt :: Int -> Network -> Either String Ip4Address
-    f False i _ | Right a <- addrAtEither i net, p a = return (Just a)
-    f _ _ x = x
+-- | The usage map of the IPv6 prefix of a network, see 'prefixMap'.
+getMap6 :: S.Set IpAddress -> Network -> Maybe String
+getMap6 used net = ipv6Prefix net >>= prefixMap used net

@@ -30,29 +30,18 @@
 
 """IP address pool management functions.
 
+Networks don't store which of their addresses are in use. The usage is
+derived from the NICs referencing a network (see L{GetUsedAddresses}), its
+reserved ranges and the addresses that are implicitly reserved (see
+L{GetSystemReservations}).
+
 """
 
 import ipaddress
-
-from ganeti.utils.bitarray_compat import bitarray
+import itertools
 
 from ganeti import constants
 from ganeti import errors
-
-
-def _ComputeIpv4NumHosts(network_size):
-  """Derives the number of hosts in an IPv4 network from the size.
-
-  """
-  return 2 ** (32 - network_size)
-
-
-IPV4_NETWORK_MIN_SIZE = constants.IPV4_NETWORK_MIN_SIZE
-# FIXME: This limit is for performance reasons. Remove when refactoring
-# for performance tuning was successful.
-IPV4_NETWORK_MAX_SIZE = constants.IPV4_NETWORK_MAX_SIZE
-IPV4_NETWORK_MIN_NUM_HOSTS = _ComputeIpv4NumHosts(IPV4_NETWORK_MIN_SIZE)
-IPV4_NETWORK_MAX_NUM_HOSTS = _ComputeIpv4NumHosts(IPV4_NETWORK_MAX_SIZE)
 
 
 def GetSystemReservations(net):
@@ -73,21 +62,162 @@ def GetSystemReservations(net):
   return []
 
 
+def GetUsedAddresses(net_uuid, instances):
+  """Returns the addresses of a network used by NICs.
+
+  @type net_uuid: string
+  @param net_uuid: the UUID of the network
+  @type instances: iterable of L{objects.Instance}
+  @param instances: the instances to consider
+  @rtype: list of strings
+
+  """
+  return [nic.ip
+          for instance in instances
+          for nic in instance.nics
+          if nic.network == net_uuid and nic.ip]
+
+
+def _ParseAddress(address):
+  """Parses an IPv4 or IPv6 address.
+
+  @raise errors.AddressPoolError: if the address is invalid
+
+  """
+  try:
+    return ipaddress.ip_address(address)
+  except ValueError as err:
+    raise errors.AddressPoolError("Invalid IP address '%s': %s" %
+                                  (address, err))
+
+
+def _RangeKey(rng):
+  """Sort key for reserved ranges, IPv4 before IPv6.
+
+  """
+  return (rng[0].version, int(rng[0]))
+
+
+def _FormatRange(start, end):
+  """Formats a reserved range, single addresses as such.
+
+  """
+  if start == end:
+    return str(start)
+  return "%s-%s" % (start, end)
+
+
+def ParseIpRange(value):
+  """Parses an address or an inclusive range of addresses.
+
+  @type value: string
+  @param value: an IP address, or the first and the last address of a range
+      separated by C{-}
+  @rtype: tuple
+  @return: (first address, last address), which are the same for a single
+      address
+  @raise errors.AddressPoolError: if the value is invalid
+
+  """
+  parts = value.split("-")
+  if len(parts) > 2:
+    raise errors.AddressPoolError("Invalid IP address range '%s'" % value)
+  start = _ParseAddress(parts[0])
+  end = _ParseAddress(parts[-1])
+  if start.version != end.version:
+    raise errors.AddressPoolError("IP address range '%s' mixes IPv4 and IPv6"
+                                  " addresses" % value)
+  if start > end:
+    raise errors.AddressPoolError("The first address of the IP address range"
+                                  " '%s' is higher than the last one" % value)
+  return (start, end)
+
+
+def _InRange(addr, start, end):
+  """Checks whether an address is inside an inclusive range.
+
+  """
+  return addr.version == start.version and start <= addr <= end
+
+
+def _ExcludeFromRange(start, end, addrs):
+  """Splits a range at the given addresses, leaving them out.
+
+  @rtype: list of tuples
+  @return: (first address, last address) tuples
+
+  """
+  result = []
+  low = int(start)
+  for addr in sorted(int(addr) for addr in addrs
+                     if _InRange(addr, start, end)):
+    if low < addr:
+      result.append((low, addr - 1))
+    low = addr + 1
+  if low <= int(end):
+    result.append((low, int(end)))
+  cls = start.__class__
+  return [(cls(first), cls(last)) for (first, last) in result]
+
+
+def _AddToRanges(ranges, new_start, new_end, kind):
+  """Adds an address range to a list of reserved ranges.
+
+  The new range must not overlap any of the ranges. Adjacent ranges are
+  merged if they have the same kind.
+
+  @rtype: list of tuples
+
+  """
+  result = []
+  for rng in sorted(ranges + [(new_start, new_end, kind)], key=_RangeKey):
+    if result:
+      (prev_start, prev_end, prev_kind) = result[-1]
+      (start, end, rng_kind) = rng
+      if (prev_start.version == start.version and prev_kind == rng_kind and
+          int(prev_end) + 1 == int(start)):
+        result[-1] = (prev_start, end, prev_kind)
+        continue
+    result.append(rng)
+  return result
+
+
+def _RemoveFromRanges(ranges, del_start, del_end):
+  """Removes an address range from a list of reserved ranges.
+
+  Ranges that are only partially covered are shortened or split.
+
+  @rtype: list of tuples
+
+  """
+  result = []
+  for (start, end, kind) in ranges:
+    if (start.version != del_start.version or
+        end < del_start or del_end < start):
+      result.append((start, end, kind))
+      continue
+    if start < del_start:
+      result.append((start, del_start - 1, kind))
+    if del_end < end:
+      result.append((del_end + 1, end, kind))
+  return result
+
+
 class AddressPool(object):
   """Address pool class, wrapping an C{objects.Network} object.
 
-  This class provides methods to manipulate address pools, backed by
-  L{objects.Network} objects.
+  This class provides methods to query and manipulate the reservations of a
+  network. Which addresses are used by NICs is passed in when creating the
+  pool, see L{GetUsedAddresses}.
 
   """
-  FREE = bitarray("0")
-  RESERVED = bitarray("1")
-
-  def __init__(self, network):
-    """Initialize a new IPv4 address pool from an L{objects.Network} object.
+  def __init__(self, network, used=None):
+    """Initialize a new address pool from an L{objects.Network} object.
 
     @type network: L{objects.Network}
     @param network: the network object from which the pool will be generated
+    @type used: iterable of strings
+    @param used: the addresses of the network used by NICs
 
     """
     self.network = None
@@ -103,50 +233,53 @@ class AddressPool(object):
       except ValueError as err:
         raise errors.AddressPoolError("Invalid IPv4 subnet '%s': %s" %
                                       (self.net.network, err))
-      if self.network.num_addresses > IPV4_NETWORK_MAX_NUM_HOSTS:
-        raise errors.AddressPoolError("A big network with %s host(s) is"
-                                      " currently not supported. please"
-                                      " specify at most a /%s network" %
-                                      (str(self.network.num_addresses),
-                                       IPV4_NETWORK_MAX_SIZE))
-
-      if self.network.num_addresses < IPV4_NETWORK_MIN_NUM_HOSTS:
-        raise errors.AddressPoolError("A network with only %s host(s) is too"
-                                      " small, please specify at least a /%s"
-                                      " network" %
-                                      (str(self.network.num_addresses),
-                                       IPV4_NETWORK_MIN_SIZE))
     if self.net.gateway:
-      self.gateway = ipaddress.ip_address(self.net.gateway)
+      self.gateway = _ParseAddress(self.net.gateway)
 
     if self.net.network6:
-      self.network6 = ipaddress.IPv6Network(self.net.network6)
+      try:
+        self.network6 = ipaddress.IPv6Network(self.net.network6)
+      except ValueError as err:
+        raise errors.AddressPoolError("Invalid IPv6 subnet '%s': %s" %
+                                      (self.net.network6, err))
     if self.net.gateway6:
-      self.gateway6 = ipaddress.IPv6Address(self.net.gateway6)
+      self.gateway6 = _ParseAddress(self.net.gateway6)
 
-    if self.net.reservations:
-      self.reservations = bitarray(self.net.reservations)
-    else:
-      self.reservations = bitarray(self._GetSize())
-      # pylint: disable=E1103
-      self.reservations.setall(False)
+    self.ranges = sorted(((_ParseAddress(start), _ParseAddress(end), kind)
+                          for (start, end, kind)
+                          in self.net.reserved_ranges or []),
+                         key=_RangeKey)
 
-    if self.net.ext_reservations:
-      self.ext_reservations = bitarray(self.net.ext_reservations)
-    else:
-      self.ext_reservations = bitarray(self._GetSize())
-      # pylint: disable=E1103
-      self.ext_reservations.setall(False)
+    self.used = frozenset(_ParseAddress(addr) for addr in used or [])
 
-    assert len(self.reservations) == self._GetSize()
-    assert len(self.ext_reservations) == self._GetSize()
+  @property
+  def prefixes(self):
+    """The prefixes of the network, IPv4 first.
+
+    """
+    return [prefix for prefix in (self.network, self.network6)
+            if prefix is not None]
+
+  def _GetPrefix(self, addr):
+    """Returns the prefix containing an address, or C{None}.
+
+    """
+    for prefix in self.prefixes:
+      if addr.version == prefix.version and addr in prefix:
+        return prefix
+    return None
 
   def Contains(self, address):
-    if address is None or self.network is None:
-      return False
-    addr = ipaddress.ip_address(address)
+    """Checks whether an address is inside one of the network's prefixes.
 
-    return addr in self.network
+    """
+    if address is None:
+      return False
+    try:
+      addr = ipaddress.ip_address(address)
+    except ValueError:
+      return False
+    return self._GetPrefix(addr) is not None
 
   def CheckGateway(self, address):
     """Checks whether an address can be used as the IPv4 gateway.
@@ -161,7 +294,7 @@ class AddressPool(object):
       raise errors.AddressPoolError("Network has no IPv4 subnet, an IPv4"
                                     " gateway can't be set")
 
-    addr = ipaddress.ip_address(address)
+    addr = _ParseAddress(address)
     if addr.version != 4:
       raise errors.AddressPoolError("Gateway %s is not an IPv4 address" %
                                     addr)
@@ -171,50 +304,295 @@ class AddressPool(object):
       raise errors.AddressPoolError("%s does not contain gateway %s" %
                                     (self.network, addr))
 
-  def _GetAddrIndex(self, address):
-    if self.network is None:
-      raise errors.AddressPoolError("Network has no IPv4 subnet")
+  def GetSystemReservations(self):
+    """Returns the addresses that are implicitly reserved.
 
-    addr = ipaddress.ip_address(address)
+    These are the system reservations of the prefixes (see
+    L{GetSystemReservations}) and the gateways, if they are inside the
+    network.
 
-    if not addr in self.network:
-      raise errors.AddressPoolError("%s does not contain %s" %
-                                    (self.network, addr))
+    @rtype: set
 
-    return int(addr) - int(self.network.network_address)
+    """
+    result = set()
+    for prefix in self.prefixes:
+      result.update(GetSystemReservations(prefix))
+    for gateway in (self.gateway, self.gateway6):
+      if gateway is not None and self._GetPrefix(gateway) is not None:
+        result.add(gateway)
+    return result
+
+  def IsSystemReserved(self, address):
+    """Checks whether an address is implicitly reserved.
+
+    """
+    return _ParseAddress(address) in self.GetSystemReservations()
+
+  def _GetRangeKind(self, addr):
+    for (start, end, kind) in self.ranges:
+      if start.version == addr.version and start <= addr <= end:
+        return kind
+    return None
+
+  def GetReservationKind(self, address):
+    """Returns the kind of the reservation of an address, or C{None}.
+
+    """
+    return self._GetRangeKind(_ParseAddress(address))
+
+  def IsUsed(self, address):
+    """Checks whether an address is used by a NIC.
+
+    """
+    return _ParseAddress(address) in self.used
+
+  def IsFree(self, address):
+    """Checks whether an address is free.
+
+    """
+    addr = _ParseAddress(address)
+    return (self._GetPrefix(addr) is not None and
+            addr not in self.GetSystemReservations() and
+            self._GetRangeKind(addr) is None and
+            addr not in self.used)
 
   def Update(self):
-    """Write address pools back to the network object.
+    """Write the reserved ranges back to the network object.
 
     """
-    if self.network is None:
-      self.net.ext_reservations = None
-      self.net.reservations = None
-      return
+    self.net.reserved_ranges = [[str(start), str(end), kind]
+                                for (start, end, kind) in self.ranges]
 
-    # pylint: disable=E1103
-    self.net.ext_reservations = self.ext_reservations.to01()
-    self.net.reservations = self.reservations.to01()
+  def _ParseRange(self, value):
+    """Parses an address or range, which must be inside one of the prefixes.
 
-  def _Mark(self, address, value=True, external=False):
-    idx = self._GetAddrIndex(address)
-    if external:
-      self.ext_reservations[idx] = value
-    else:
-      self.reservations[idx] = value
+    @rtype: tuple
+    @return: (first address, last address)
+
+    """
+    (start, end) = ParseIpRange(value)
+    prefix = self._GetPrefix(start)
+    if prefix is None or end not in prefix:
+      raise errors.AddressPoolError("IP %s is not inside the network" %
+                                    _FormatRange(start, end))
+    return (start, end)
+
+  def _GetPieces(self, start, end):
+    """Returns the parts of a range that can be reserved or released.
+
+    Implicitly reserved addresses are always reserved, so ranges leave them
+    out. Naming one as a single address is an error.
+
+    """
+    implicit = self.GetSystemReservations()
+    if start == end and start in implicit:
+      raise errors.AddressPoolError("IP %s is reserved by the system" % start)
+    return _ExcludeFromRange(start, end, implicit)
+
+  def _GetUsedIn(self, pieces):
+    """Returns the addresses used by NICs that are in any of some ranges.
+
+    """
+    return sorted(addr for addr in self.used
+                  if any(_InRange(addr, start, end)
+                         for (start, end) in pieces))
+
+  def Reserve(self, value, kind=constants.RESERVATION_EXTERN):
+    """Reserves an address or a range of addresses.
+
+    Implicitly reserved addresses inside a range are skipped. Otherwise a
+    range is reserved as a whole or not at all.
+
+    @type value: string
+    @param value: address or range, see L{ParseIpRange}
+
+    """
+    (start, end) = self._ParseRange(value)
+    pieces = self._GetPieces(start, end)
+
+    if start == end and self._GetRangeKind(start) is not None:
+      raise errors.AddressPoolError("IP %s is already reserved" % start)
+
+    used = self._GetUsedIn(pieces)
+    if used:
+      raise errors.AddressPoolError("IP %s is used by an instance" %
+                                    ", ".join(map(str, used)))
+
+    # never expand ranges to single addresses, they can cover a whole /64
+    for (first, last) in pieces:
+      self.ranges = _RemoveFromRanges(self.ranges, first, last)
+      self.ranges = _AddToRanges(self.ranges, first, last, kind)
     self.Update()
 
-  def _GetSize(self):
-    if self.network is None:
-      return 0
-    return self.network.num_addresses
+  def Release(self, value):
+    """Releases the reservations of an address or a range of addresses.
 
-  @property
-  def all_reservations(self):
-    """Return a combined map of internal and external reservations.
+    Addresses inside a range that are implicitly reserved or not reserved
+    at all are skipped.
+
+    @type value: string
+    @param value: address or range, see L{ParseIpRange}
 
     """
-    return (self.reservations | self.ext_reservations)
+    (start, end) = self._ParseRange(value)
+
+    ranges = self.ranges
+    for (first, last) in self._GetPieces(start, end):
+      ranges = _RemoveFromRanges(ranges, first, last)
+    if ranges == self.ranges:
+      raise errors.AddressPoolError("IP %s is not reserved" %
+                                    _FormatRange(start, end))
+
+    self.ranges = ranges
+    self.Update()
+
+  def _GetNonFreeCount(self, prefix):
+    """Returns the number of addresses of a prefix that aren't free.
+
+    """
+    low = int(prefix.network_address)
+    high = int(prefix.broadcast_address)
+    count = 0
+    for (start, end, _) in self.ranges:
+      if start.version == prefix.version:
+        count += max(0, min(high, int(end)) - max(low, int(start)) + 1)
+
+    for addr in self.GetSystemReservations() | self.used:
+      if (addr.version == prefix.version and addr in prefix and
+          self._GetRangeKind(addr) is None):
+        count += 1
+    return count
+
+  def GetReservedCount(self):
+    """Get the count of addresses that aren't free.
+
+    """
+    return sum(self._GetNonFreeCount(prefix) for prefix in self.prefixes)
+
+  def GetFreeCount(self):
+    """Get the count of free addresses.
+
+    """
+    return sum(prefix.num_addresses - self._GetNonFreeCount(prefix)
+               for prefix in self.prefixes)
+
+  def IsFull(self):
+    """Check whether the network is full.
+
+    """
+    return self.GetFreeCount() == 0
+
+  def IterMap(self, prefix, width=64):
+    """Generates the usage map of a prefix line by line.
+
+    Only one line is held in memory at a time, so this can be used for
+    prefixes of any size. The number of lines grows with the prefix, though.
+
+    @type prefix: C{ipaddress.IPv4Network} or C{ipaddress.IPv6Network}
+    @type width: int
+    @param width: the number of addresses per line
+    @rtype: generator of tuples
+    @return: (offset of the first address, line) tuples; free addresses are
+        represented by C{.}, all others by C{X}
+
+    """
+    base = int(prefix.network_address)
+    size = prefix.num_addresses
+    taken = [(int(start) - base, int(end) - base)
+             for (start, end, _) in self.ranges
+             if start.version == prefix.version]
+    taken.extend((int(addr) - base, int(addr) - base)
+                 for addr in self.GetSystemReservations() | set(self.used)
+                 if addr.version == prefix.version)
+    taken.sort()
+
+    idx = 0
+    offset = 0
+    while offset < size:
+      length = min(width, size - offset)
+      line = ["."] * length
+      # skip the ranges ending before this line
+      while idx < len(taken) and taken[idx][1] < offset:
+        idx += 1
+      for (start, end) in itertools.islice(taken, idx, None):
+        if start >= offset + length:
+          break
+        for pos in range(max(start, offset), min(end, offset + length - 1) + 1):
+          line[pos - offset] = "X"
+      yield (offset, "".join(line))
+      offset += length
+
+  def GetMap(self, prefix):
+    """Returns the usage map of a prefix as a string.
+
+    It is only computed for prefixes of at most
+    L{constants.NETWORK_MAP_MAX_SIZE} addresses.
+
+    @rtype: string or None
+
+    """
+    if prefix is None or prefix.num_addresses > constants.NETWORK_MAP_MAX_SIZE:
+      return None
+    return "".join(line for (_, line) in self.IterMap(prefix))
+
+  def GenerateFree(self):
+    """Returns the first free address of the network.
+
+    The address is taken from the IPv4 prefix, or the IPv6 prefix if there
+    is no IPv4 one. Reserved ranges are skipped as a whole, so this doesn't
+    depend on the size of the prefix.
+
+    @raise errors.AddressPoolError: Pool is full
+
+    """
+    if not self.prefixes:
+      raise errors.AddressPoolError("Network has no subnet")
+    prefix = self.prefixes[0]
+
+    taken = frozenset(int(addr)
+                      for addr in self.GetSystemReservations() | self.used
+                      if addr.version == prefix.version)
+    ranges = [(int(start), int(end))
+              for (start, end, _) in self.ranges
+              if start.version == prefix.version]
+
+    current = int(prefix.network_address)
+    last = int(prefix.broadcast_address)
+    idx = 0
+    while current <= last:
+      while idx < len(ranges) and ranges[idx][1] < current:
+        idx += 1
+      if idx < len(ranges) and ranges[idx][0] <= current:
+        current = ranges[idx][1] + 1
+      elif current in taken:
+        current += 1
+      else:
+        return str(prefix.network_address.__class__(current))
+
+    raise errors.AddressPoolError("%s is full" % prefix)
+
+  def GetExternalReservations(self):
+    """Returns the externally reserved ranges, formatted as strings.
+
+    """
+    return [_FormatRange(start, end)
+            for (start, end, kind) in self.ranges
+            if kind == constants.RESERVATION_EXTERN]
+
+  def CheckAddressesInNetwork(self):
+    """Checks that all reservations and used addresses are in the network.
+
+    @raise errors.AddressPoolError: if an address is outside of the network
+
+    """
+    for (start, end, _) in self.ranges:
+      if self._GetPrefix(start) is None or self._GetPrefix(end) is None:
+        raise errors.AddressPoolError("Reserved IPs %s are not inside the"
+                                      " network" % _FormatRange(start, end))
+    for addr in sorted(self.used, key=lambda a: (a.version, int(a))):
+      if self._GetPrefix(addr) is None:
+        raise errors.AddressPoolError("IP %s used by an instance is not"
+                                      " inside the network" % addr)
 
   def CheckGateway6(self):
     """Checks whether the IPv6 gateway fits the IPv6 prefix.
@@ -236,9 +614,6 @@ class AddressPool(object):
                                     (self.network6, self.gateway6))
 
   def Validate(self):
-    assert len(self.reservations) == self._GetSize()
-    assert len(self.ext_reservations) == self._GetSize()
-
     if self.gateway is not None:
       assert self.network is not None
       assert (self.gateway in self.network or
@@ -246,114 +621,21 @@ class AddressPool(object):
 
     self.CheckGateway6()
 
-  def IsFull(self):
-    """Check whether the network is full.
-
-    """
-    return self.all_reservations.all()
-
-  def GetReservedCount(self):
-    """Get the count of reserved addresses.
-
-    """
-    return self.all_reservations.count(True)
-
-  def GetFreeCount(self):
-    """Get the count of unused addresses.
-
-    """
-    return self.all_reservations.count(False)
-
-  def GetMap(self):
-    """Return a textual representation of the network's occupation status.
-
-    """
-    return self.all_reservations.to01().replace("1", "X").replace("0", ".")
-
-  def IsReserved(self, address, external=False):
-    """Checks if the given IP is reserved.
-
-    """
-    idx = self._GetAddrIndex(address)
-    if external:
-      return self.ext_reservations[idx]
-    else:
-      return self.reservations[idx]
-
-  def Reserve(self, address, external=False):
-    """Mark an address as used.
-
-    """
-    if self.IsReserved(address, external):
-      if external:
-        msg = "IP %s is already externally reserved" % address
-      else:
-        msg = "IP %s is already used by an instance" % address
-      raise errors.AddressPoolError(msg)
-
-    self._Mark(address, external=external)
-
-  def Release(self, address, external=False):
-    """Release a given address reservation.
-
-    """
-    if not self.IsReserved(address, external):
-      if external:
-        msg = "IP %s is not externally reserved" % address
-      else:
-        msg = "IP %s is not used by an instance" % address
-      raise errors.AddressPoolError(msg)
-
-    self._Mark(address, value=False, external=external)
-
-  def GetFreeAddress(self):
-    """Returns the first available address.
-
-    """
-    if self.IsFull():
-      raise errors.AddressPoolError("%s is full" % self.network)
-
-    idx = self.all_reservations.index(False)
-    address = str(self.network[idx])
-    self.Reserve(address)
-    return address
-
-  def GenerateFree(self):
-    """Returns the first free address of the network.
-
-    @raise errors.AddressPoolError: Pool is full
-
-    """
-    idx = self.all_reservations.search(self.FREE, 1)
-    if idx:
-      return str(self.network[idx[0]])
-    else:
-      raise errors.AddressPoolError("%s is full" % self.network)
-
-  def GetExternalReservations(self):
-    """Returns a list of all externally reserved addresses.
-
-    """
-    # pylint: disable=E1103
-    idxs = self.ext_reservations.search(self.RESERVED)
-    return [str(self.network[idx]) for idx in idxs]
+    for (start, end, _) in self.ranges:
+      assert self._GetPrefix(start) is not None
+      assert self._GetPrefix(end) is not None
 
   @classmethod
   def InitializeNetwork(cls, net):
     """Initialize an L{objects.Network} object.
 
-    Reserve the system reservations (see L{GetSystemReservations}) and
-    the gateway, if it is inside the network.
+    Checks the prefixes and the gateway. The system reservations (see
+    L{GetSystemReservations}) and the gateway are reserved implicitly.
 
     """
     obj = cls(net)
     obj.Update()
-    if obj.network is not None:
-      for ip in GetSystemReservations(obj.network):
-        obj.Reserve(ip, external=True)
     if obj.net.gateway is not None:
       obj.CheckGateway(obj.net.gateway)
-      if obj.Contains(obj.net.gateway):
-        obj.Reserve(obj.net.gateway, external=True)
     obj.Validate()
     return obj

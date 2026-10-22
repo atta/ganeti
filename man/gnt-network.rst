@@ -49,20 +49,37 @@ initially. To connect it to a node group, use ``gnt-network connect``.
 All options are optional.
 
 The ``--network`` option allows you to specify the IPv4 network in a
-CIDR notation. Networks from /16 to /32 are supported. The network and
-broadcast addresses are reserved, except for /31 (point-to-point, RFC
-3021) and /32 networks, which have no such addresses. Without
+CIDR notation. Networks of any size up to /32 are supported. The network
+and broadcast addresses are reserved, except for /31 (point-to-point,
+RFC 3021) and /32 networks, which have no such addresses. Without
 ``--network`` the network has no IPv4 address pool, and ``--gateway``
-and ``--add-reserved-ips`` can't be used.
+can't be used.
 
 The ``--gateway`` option allows you to specify the default gateway for
 this network. The gateway must be inside the network, except for /32
 networks, which have no room for it; their gateway can be any on-link
 address (e.g. ``169.254.0.1``) and isn't reserved.
 
-IPv6 semantics can be assigned to the network via the ``--network6`` and
-``--gateway6`` options. IP pool is meaningless for IPV6 so those two
-values can be used for EUI64 generation from a NIC's MAC address.
+The ``--network6`` and ``--gateway6`` options add an IPv6 network and
+gateway. The IPv6 network has an address pool of its own, which works
+the same as the IPv4 one. Its first address (the subnet-router anycast
+address) is reserved, except for /127 and /128 networks. The gateway is
+reserved if it is inside the network; it may also be a link-local
+address. If a network has both an IPv4 and an IPv6 network, NICs using
+``ip=pool`` get an IPv4 address.
+
+The ``--add-reserved-ips`` option takes a comma-separated list of IPv4
+and IPv6 addresses, which are reserved and not handed out to NICs by
+``ip=pool``. An inclusive range of addresses is given by its first and
+last address, separated by ``-``, e.g.
+``192.0.2.5,192.0.2.100-192.0.2.199``. Each address or range must be
+inside the network of its family and must not be in use by an instance.
+Addresses inside a range that are always reserved (see above) are
+skipped.
+
+The usage of the addresses of a network is not stored, it is derived
+from the NICs referencing the network. Addresses become free as soon as
+the NICs using them are removed or changed.
 
 The ``--no-conflicts-check`` option can be used to skip the check for
 conflicting IP addresses.
@@ -94,9 +111,17 @@ Modifies parameters from the network.
 For ``--gateway``, ``--network6``, ``--gateway6`` and ``--mac-prefix``,
 the value ``none`` removes the corresponding setting.
 
-Unable to modify network (IP address range). Create a new network if you
-want to do so. All other options are documented in the **add** command
-above.
+The IPv4 network can't be modified. Create a new network if you want to
+do so. The IPv6 network can be modified as long as all reserved
+addresses and all addresses used by instances stay inside it, and
+removed if there are no such addresses.
+
+The ``--remove-reserved-ips`` option takes a comma-separated list of
+IPv4 and IPv6 addresses and address ranges whose reservations are
+released. A range doesn't have to match one that was added before;
+addresses inside it that are not reserved are skipped. Removing the
+middle of a reserved range splits it. All other options are documented
+in the **add** command above.
 
 See **ganeti**\(7) for a description of ``--submit`` and other common
 options.
@@ -157,9 +182,13 @@ options.
 INFO
 ~~~~
 
-| **info** [network...]
+| **info** [\--force] [network...]
 
-Displays information about a given network.
+Displays information about a given network. The usage map of an IPv4 or
+IPv6 network is only shown if it has at most 65,536 addresses, unless
+the ``--force`` option is given. As the map has one character per
+address, printing it takes a long time for large networks; for IPv6
+networks such as a /64 it won't finish and has to be interrupted.
 
 CONNECT
 ~~~~~~~

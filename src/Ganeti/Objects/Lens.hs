@@ -66,8 +66,6 @@ class SerialNoObject a => SerialNoObjectL a where
 class TagsObject a => TagsObjectL a where
   tagsL :: Lens' a TagSet
 
-$(makeCustomLenses ''AddressPool)
-
 $(makeCustomLenses ''Network)
 
 instance SerialNoObjectL Network where

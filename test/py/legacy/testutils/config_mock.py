@@ -38,7 +38,7 @@ import uuid as uuid_module
 from ganeti import config
 from ganeti import constants
 from ganeti import errors
-from ganeti.network import AddressPool
+from ganeti.network import AddressPool, GetUsedAddresses
 from ganeti import objects
 from ganeti import utils
 
@@ -315,8 +315,7 @@ class ConfigMock(config.ConfigWriter):
                     network6=None,
                     gateway=None,
                     gateway6=None,
-                    reservations=None,
-                    ext_reservations=None):
+                    reserved_ranges=None):
     """Add a new L{objects.Network} to the cluster configuration
 
     See L{objects.Network} for parameter documentation.
@@ -339,14 +338,8 @@ class ConfigMock(config.ConfigWriter):
         gateway = network[:-4] + "1"
       else:
         gateway = "198.51.100.1"
-    if network[-3:] == "/24" and gateway == network[:-4] + "1":
-      if reservations is None:
-        reservations = "0" * 256
-      if ext_reservations:
-        ext_reservations = "11" + ("0" * 253) + "1"
-    elif reservations is None or ext_reservations is None:
-      raise AssertionError("You have to specify 'reservations' and"
-                           " 'ext_reservations'!")
+    if reserved_ranges is None:
+      reserved_ranges = []
 
     net = objects.Network(uuid=uuid,
                           name=name,
@@ -355,8 +348,7 @@ class ConfigMock(config.ConfigWriter):
                           network6=network6,
                           gateway=gateway,
                           gateway6=gateway6,
-                          reservations=reservations,
-                          ext_reservations=ext_reservations)
+                          reserved_ranges=reserved_ranges)
     self.AddNetwork(net, None)
     return net
 
@@ -581,9 +573,6 @@ class ConfigMock(config.ConfigWriter):
     if mac is None:
       mac = "aa:00:00:aa:%02x:%02x" % (nic_id // 0xff, nic_id % 0xff)
     if isinstance(network, objects.Network):
-      if ip:
-        pool = AddressPool(network)
-        pool.Reserve(ip)
       network = network.uuid
     if nicparams is None:
       nicparams = {}
@@ -783,31 +772,25 @@ class ConfigMock(config.ConfigWriter):
     else:
       self._temporary_lvs.Reserve(ec_id, lv_name)
 
-  def _UnlockedCommitTemporaryIps(self, ec_id):
-    """Commit all reserved IP address to their respective pools
+  def _UnlockedGetPool(self, net_uuid, include_temporary=False):
+    """Returns the address pool of a network.
 
-    """
-    for action, address, net_uuid in self._temporary_ips.GetECReserved(ec_id):
-      self._UnlockedCommitIp(action, net_uuid, address)
-
-  def _UnlockedCommitIp(self, action, net_uuid, address):
-    """Commit a reserved IP address to an IP pool.
-
-    The IP address is taken from the network's IP pool and marked as reserved.
+    The used addresses are derived from the NICs, as done by WConfd.
 
     """
     nobj = self._UnlockedGetNetwork(net_uuid)
-    pool = AddressPool(nobj)
-    if action == RESERVE_ACTION:
-      pool.Reserve(address)
-    elif action == RELEASE_ACTION:
-      pool.Release(address)
+    used = GetUsedAddresses(net_uuid, self._ConfigData().instances.values())
+    if include_temporary:
+      used.extend(address
+                  for (_, address, res_net_uuid)
+                  in self._temporary_ips.GetReserved()
+                  if res_net_uuid == net_uuid)
+    return AddressPool(nobj, used=used)
 
   def _UnlockedReleaseIp(self, net_uuid, address, ec_id):
     """Give a specific IP address back to an IP pool.
 
-    The IP address is returned to the IP pool designated by pool_id and marked
-    as reserved.
+    The IP address stays reserved until the job finishes.
 
     """
     self._temporary_ips.Reserve(ec_id,
@@ -823,11 +806,10 @@ class ConfigMock(config.ConfigWriter):
       self._UnlockedReleaseIp(net_uuid, address, ec_id)
 
   def GenerateIp(self, net_uuid, ec_id):
-    """Find a free IPv4 address for an instance.
+    """Find a free IP address for an instance.
 
     """
-    nobj = self._UnlockedGetNetwork(net_uuid)
-    pool = AddressPool(nobj)
+    pool = self._UnlockedGetPool(net_uuid, include_temporary=True)
 
     def gen_one():
       try:
@@ -840,17 +822,19 @@ class ConfigMock(config.ConfigWriter):
     return address
 
   def _UnlockedReserveIp(self, net_uuid, address, ec_id, check=True):
-    """Reserve a given IPv4 address for use by an instance.
+    """Reserve a given IP address for use by an instance.
 
     """
-    nobj = self._UnlockedGetNetwork(net_uuid)
-    pool = AddressPool(nobj)
+    pool = self._UnlockedGetPool(net_uuid)
     try:
-      isreserved = pool.IsReserved(address)
-      isextreserved = pool.IsReserved(address, external=True)
+      if not pool.Contains(address):
+        raise errors.ReservationError("IP address not in network")
+      isused = pool.IsUsed(address)
+      isextreserved = (pool.IsSystemReserved(address) or
+                       pool.GetReservationKind(address) is not None)
     except errors.AddressPoolError:
-      raise errors.ReservationError("IP address not in network")
-    if isreserved:
+      raise errors.ReservationError("Invalid IP address")
+    if isused:
       raise errors.ReservationError("IP address already in use")
     if check and isextreserved:
       raise errors.ReservationError("IP is externally reserved")
@@ -859,7 +843,7 @@ class ConfigMock(config.ConfigWriter):
                                         address, net_uuid))
 
   def ReserveIp(self, net_uuid, address, ec_id, check=True):
-    """Reserve a given IPv4 address for use by an instance.
+    """Reserve a given IP address for use by an instance.
 
     """
     if net_uuid:
@@ -874,7 +858,6 @@ class ConfigMock(config.ConfigWriter):
     self._ConfigData().instances[instance.uuid] = instance
     self._ConfigData().cluster.serial_no += 1 # pylint: disable=E1103
     self.ReleaseDRBDMinors(instance.uuid)
-    self._UnlockedCommitTemporaryIps(ec_id)
 
   def _UnlockedAddDisk(self, disk):
     disk.UpgradeConfig()
@@ -909,7 +892,7 @@ class ConfigMock(config.ConfigWriter):
   def AllocatePort(self):
     return 1
 
-  def Update(self, target, feedback_fn, ec_id=None):
+  def Update(self, target, feedback_fn):
     def replace_in(target, tdict):
       tdict[target.uuid] = target
 

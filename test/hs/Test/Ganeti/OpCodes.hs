@@ -517,7 +517,7 @@ instance Arbitrary OpCodes.OpCode where
       "OP_NETWORK_ADD" ->
         OpCodes.OpNetworkAdd <$> genNameNE <*> genMaybe genIPv4Network <*>
           genMaybe genIPv4Address <*> pure Nothing <*> pure Nothing <*>
-          genMaybe genMacPrefix <*> genMaybe (listOf genIPv4Address) <*>
+          genMaybe genMacPrefix <*> genMaybe (listOf genIPAddressRange) <*>
           arbitrary <*> (genTags >>= mapM mkNonEmpty)
       "OP_NETWORK_REMOVE" ->
         OpCodes.OpNetworkRemove <$> genNameNE <*> arbitrary
@@ -526,8 +526,8 @@ instance Arbitrary OpCodes.OpCode where
       "OP_NETWORK_SET_PARAMS" ->
         OpCodes.OpNetworkSetParams <$> genNameNE <*>
           genMaybe genIPv4Address <*> pure Nothing <*> pure Nothing <*>
-          genMaybe genMacPrefix <*> genMaybe (listOf genIPv4Address) <*>
-          genMaybe (listOf genIPv4Address)
+          genMaybe genMacPrefix <*> genMaybe (listOf genIPAddressRange) <*>
+          genMaybe (listOf genIPAddressRange)
       "OP_NETWORK_CONNECT" ->
         OpCodes.OpNetworkConnect <$> genNameNE <*> genNameNE <*>
           arbitrary <*> genNameNE <*> genPrintableAsciiString <*> arbitrary
